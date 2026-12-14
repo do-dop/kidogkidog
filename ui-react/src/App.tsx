@@ -841,6 +841,9 @@ export default function App() {
   const [clarificationDraft, setClarificationDraft] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [submitted, setSubmitted] = useState(false);
+  // 대화처럼 쌓이는 지난 질문들(현재 질문은 위의 상태가 들고 있다).
+  const [history, setHistory] = useState<PastTurnData[]>([]);
+  const turnRef = useRef<HTMLDivElement | null>(null);
   // 기본은 전체 날짜. 날짜 하나로 고정하면 다른 날짜의 영상이 검색에서 보이지 않는다.
   const [searchAllDates, setSearchAllDates] = useState(true);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -885,7 +888,7 @@ export default function App() {
   useEffect(() => {
     // 검색 결과는 검색창 아래 한참 떨어져 있어서, 검색을 시작하면 그 영역으로 이동한다.
     if (searchRunId === 0) return;
-    resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    (turnRef.current ?? resultsRef.current)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [searchRunId]);
   const [scrolled, setScrolled] = useState(false);
 
@@ -1134,6 +1137,7 @@ export default function App() {
     if (previousSearchVideoId.current) {
       setQuery("");
       setSubmitted(false);
+      setHistory([]);
       setAnswer("");
       setResults([]);
       setActiveResult(null);
@@ -1302,10 +1306,20 @@ export default function App() {
     setScreen("chunkPlayback");
   }
 
-  async function runSearch(searchText: string) {
+  async function runSearch(searchText: string, sourceOverride?: SuggestedQuestion | null) {
     const nextQuery = searchText.trim();
     if (!nextQuery) return;
-    const sourceForQuery = suggestionSources[nextQuery] === activeSuggestionSource ? activeSuggestionSource : null;
+    const sourceForQuery = sourceOverride !== undefined
+      ? sourceOverride
+      : suggestionSources[nextQuery] === activeSuggestionSource ? activeSuggestionSource : null;
+
+    // 이전 질문이 끝나 있으면 대화 기록으로 넘기고 새 질문을 이어서 쌓는다.
+    if (submitted && !loading && submittedQuery && (answer || results.length > 0)) {
+      setHistory((turns) => [
+        ...turns.slice(-19),
+        { id: Date.now(), query: submittedQuery, answer, type: resultQueryType, aggregate: aggregateResult, excluded: excludedEventCount, results },
+      ]);
+    }
 
     setQuery(nextQuery);
     setSubmittedQuery(nextQuery);
@@ -1394,7 +1408,29 @@ export default function App() {
   const timeFilterActive = !(searchStartHour === 0 && searchEndHour === 24);
   const appliedFilterCount = (searchAllDates ? 0 : 1) + (selectedSearchVideoId ? 1 : 0) + (timeFilterActive ? 1 : 0);
 
+  function newConversation() {
+    setHistory([]);
+    setQuery("");
+    setSubmitted(false);
+    setAnswer("");
+    setClarification(null);
+    setClarificationDraft("");
+    setResults([]);
+    setActiveResult(null);
+    setActiveScene(null);
+    setActiveSuggestionSource(null);
+    setApiNotice("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function applySuggestion(text: string) {
+    // 대화 중에는 추천 칩을 누르면 바로 이어서 질문한다.
+    if (submitted) {
+      const source = suggestionSources[text] ?? null;
+      setActiveSuggestionSource(source);
+      void runSearch(text, source);
+      return;
+    }
     setQuery(text);
     setActiveSuggestionSource(suggestionSources[text] ?? null);
     setSubmitted(false);
@@ -1753,7 +1789,7 @@ export default function App() {
 
           {screen === "search" && (
             <section className="search-page">
-              <div className="search-hero">
+              <div className={submitted ? "search-hero compact" : "search-hero"}>
                 <div className="search-hero-texture" aria-hidden="true" />
                 <div className="search-hero-glow glow-a" aria-hidden="true" />
                 <div className="search-hero-glow glow-b" aria-hidden="true" />
@@ -1763,6 +1799,9 @@ export default function App() {
                 <div className="home2-hero-fade" aria-hidden="true" />
                 <div className="home2-hello" aria-hidden="true">{petName === "코코" ? "hello, coco" : "hello"}</div>
                 <div className="search-hero-inner">
+                  {submitted && (
+                    <button type="button" className="home2-new-search" onClick={newConversation}>＋ 새 검색</button>
+                  )}
                   <div className="search-heading">
                     <Icon filled>auto_awesome</Icon>
                     <strong>AI 영상 검색</strong>
@@ -1916,11 +1955,14 @@ export default function App() {
                 ) : submitted ? (
                   <div className="search-results stack">
                     {apiNotice && <p className="notice">{apiNotice}</p>}
-                    {submittedQuery && (
-                      <div className="home2-userq"><span>{submittedQuery}</span></div>
-                    )}
                     <div className={showInlinePlayer ? "results-split" : "results-flat"}>
                     <div className="results-main stack">
+                    {history.map((turn) => (
+                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult} />
+                    ))}
+                    {submittedQuery && (
+                      <div className="home2-userq" ref={turnRef}><span>{submittedQuery}</span></div>
+                    )}
                     {resultQueryType === "search" && <div className="answer-card">
                       <div className="brand-mark answer-mark"><PawMark /></div>
                       <div>
@@ -2929,6 +2971,50 @@ function ChunkTimeline({ chunks, activeId, onSelect }: { chunks: Recording[]; ac
         ))}
       </div>
       <span>{activeIndex + 1} / {chunks.length} 구간 · 끝나면 다음 구간으로 이어서 재생돼요</span>
+    </div>
+  );
+}
+
+type PastTurnData = {
+  id: number;
+  query: string;
+  answer: string;
+  type: "sequence" | "search" | "aggregate";
+  aggregate: AggregateResult | null;
+  excluded: number;
+  results: SearchResult[];
+};
+
+/** 대화에서 이미 지나간 질문과 그 결과. 카드를 누르면 오른쪽 플레이어가 그 장면으로 바뀐다. */
+function PastTurn({ turn, activeId, onOpen }: { turn: PastTurnData; activeId?: string; onOpen: (result: SearchResult) => void }) {
+  return (
+    <div className="home2-turn past">
+      <div className="home2-userq"><span>{turn.query}</span></div>
+      {turn.type === "search" && (
+        <div className="answer-card">
+          <div className="brand-mark answer-mark"><PawMark /></div>
+          <div>
+            <span>검색 답변</span>
+            <p>{turn.answer}</p>
+          </div>
+        </div>
+      )}
+      {turn.type === "aggregate" && turn.aggregate ? (
+        <AggregatePanel aggregate={turn.aggregate} answer={turn.answer} question={turn.query} results={turn.results} activeId={activeId} onOpen={onOpen} />
+      ) : turn.type === "sequence" ? (
+        <SequencePanel answer={turn.answer} question={turn.query} results={turn.results} activeId={activeId} excludedCount={turn.excluded} onOpen={onOpen} />
+      ) : (
+        turn.results.length > 0 && (
+          <>
+            <div className="result-header"><strong>관련 영상 {turn.results.length}개</strong></div>
+            <div className="result-grid">
+              {turn.results.map((result) => (
+                <ResultCard key={result.id} result={result} active={result.id === activeId} onOpen={() => onOpen(result)} />
+              ))}
+            </div>
+          </>
+        )
+      )}
     </div>
   );
 }
