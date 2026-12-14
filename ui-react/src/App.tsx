@@ -1759,7 +1759,7 @@ export default function App() {
                 <div className="search-hero-glow glow-b" aria-hidden="true" />
                 <div className="search-hero-glow glow-c" aria-hidden="true" />
                 <PawMark className="search-hero-mascot" />
-                <img className="home2-mascot" src="/home2/mascot@2x.jpg" alt="꼬리를 흔들며 인사하는 KIDOGKIDOG 마스코트 로봇 강아지" />
+                <img className="home2-mascot" src="/home2/mascot@3x.jpg" alt="꼬리를 흔들며 인사하는 KIDOGKIDOG 마스코트 로봇 강아지" />
                 <div className="home2-hero-fade" aria-hidden="true" />
                 <div className="home2-hello" aria-hidden="true">{petName === "코코" ? "hello, coco" : "hello"}</div>
                 <div className="search-hero-inner">
