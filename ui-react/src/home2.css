@@ -434,19 +434,21 @@
   animation: home2-bob 7s ease-in-out infinite;
 }
 
+/* 원본이 800px라서 화면에 맞춰 키우면 흐려진다. 확대 폭에 상한을 두고 위쪽은 배경색으로 녹인다. */
 .app-shell[data-theme="light"] .home2-mascot {
   display: block;
   position: absolute;
   z-index: 0;
-  top: 0;
   right: 0;
-  width: 74%;
-  height: 100%;
+  bottom: 0;
+  width: min(74%, 1080px);
+  height: auto;
+  aspect-ratio: 16 / 9;
   object-fit: cover;
-  object-position: 48% 50%;
-  image-rendering: auto;
-  -webkit-mask-image: linear-gradient(90deg, transparent, #000 28%);
-  mask-image: linear-gradient(90deg, transparent, #000 28%);
+  -webkit-mask-image: linear-gradient(90deg, transparent, #000 28%), linear-gradient(180deg, transparent, #000 22%);
+  mask-image: linear-gradient(90deg, transparent, #000 28%), linear-gradient(180deg, transparent, #000 22%);
+  -webkit-mask-composite: source-in;
+  mask-composite: intersect;
   pointer-events: none;
 }
 
