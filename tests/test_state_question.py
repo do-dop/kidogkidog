@@ -23,7 +23,7 @@ def test_mood_answer_describes_appearance_not_scene(monkeypatch):
     monkeypatch.setattr(rag_chain, "get_top_behavior_events", lambda **kw: events)
     result = _run_state_query("기분이 어때보여?", "v1", 5, None, None)
     assert "편안해 보여요" in result["answer"]  # 식사 장면이 있어도 쉬는 모습을 먼저 본다
-    assert "정확히 알 수는 없" in result["answer"]
+    assert "정확히 알 수" not in result["answer"]
     assert "가장 가까운 후보" not in result["answer"]
     assert result["results"]
 
@@ -32,7 +32,7 @@ def test_mood_answer_without_events(monkeypatch):
     monkeypatch.setattr(rag_chain, "get_top_behavior_events", lambda **kw: [])
     result = _run_state_query("기분이 어때보여?", "v1", 5, None, None)
     assert result["results"] == []
-    assert "기록도 아직 없어요" in result["answer"]
+    assert "기록이 아직 없어서" in result["answer"]
 
 
 def test_obstacle_word_is_not_a_drinking_scene():

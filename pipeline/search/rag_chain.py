@@ -710,6 +710,39 @@ def _event_state_bucket(event: dict[str, Any]) -> str | None:
     return next((name for name, pattern, _, _ in _STATE_BUCKETS if pattern.search(text)), None)
 
 
+def _answer_state_with_llm(query: str, events: list[dict[str, Any]]) -> str | None:
+    """보이는 행동을 근거로 분위기를 판단해 답한다. 키가 없거나 실패하면 None."""
+    if not os.getenv("OPENAI_API_KEY") or not events:
+        return None
+    lines = "\n".join(
+        f"- {_soften_summary(str(event.get('summary') or event.get('action') or ''))}"
+        for event in events[:10]
+    )
+    try:
+        from langchain_core.output_parsers import StrOutputParser
+        from langchain_core.prompts import ChatPromptTemplate
+        from langchain_openai import ChatOpenAI
+
+        prompt = ChatPromptTemplate.from_messages([
+            ("system", (
+                "너는 반려동물 영상 검색 서비스의 답변 도우미다. 사용자가 반려동물의 기분이나 상태를 묻는다.\n"
+                "- 아래 '관찰된 모습'만 근거로, 질문에 첫 문장에서 직접 답한다. 예: '전반적으로 편안하고 활기차 보여요.'\n"
+                "- 표정·몸짓·행동에서 읽히는 분위기는 '~해 보여요'처럼 조심스럽게 판단해도 된다. 모른다고 물러서지 않는다.\n"
+                "- 둘째 문장에서 그렇게 본 이유를 관찰된 모습 한두 가지로 짧게 든다.\n"
+                "- 관찰된 모습에 없는 일을 지어내지 않는다. 불안·긴장 단서가 섞여 있으면 숨기지 않고 함께 말한다.\n"
+                "- 시간, 수치, 기술 용어는 쓰지 않는다. 한국어 두 문장 이내."
+            )),
+            ("human", "질문: {query}\n\n관찰된 모습:\n{lines}"),
+        ])
+        answer = (prompt | ChatOpenAI(model="gpt-4o-mini", temperature=0) | StrOutputParser()).invoke(
+            {"query": query, "lines": lines}
+        ).strip()
+        return answer or None
+    except Exception as exc:
+        print(f"상태 질문 LLM 답변 실패: {exc}", flush=True)
+        return None
+
+
 def _run_state_query(
     query: str,
     video_id: str | None,
@@ -729,7 +762,7 @@ def _run_state_query(
     if not events:
         return {
             "query": query, "video_id": video_id,
-            "answer": "기분은 영상만으로 정확히 알기 어렵고, 이 범위에는 살펴볼 행동 기록도 아직 없어요.",
+            "answer": "이 범위에는 분석된 행동 기록이 아직 없어서 기분을 말씀드리기 어려워요.",
             "results": [], "evidence_items": [], "behavior_events": [], "used_llm": False,
         }
 
@@ -746,18 +779,20 @@ def _run_state_query(
         _, _, scene_label, mood_label = next(b for b in _STATE_BUCKETS if b[0] == top_name)
         chosen = mood_buckets[top_name]
         answer = (
-            f"기분을 정확히 알 수는 없어요. 다만 영상에서 눈에 띄는 모습은 {scene_label}이라 "
-            f"{mood_label}. 아래 장면에서 직접 확인해 보세요."
+            f"전반적으로 {mood_label}. 영상에서 {scene_label}이 눈에 띄어요."
         )
     elif buckets:
         chosen = buckets["eating"]
         answer = (
-            "기분을 정확히 알 수는 없어요. 영상에서는 먹거나 마시는 모습이 많이 보여요. "
-            "아래 장면에서 직접 확인해 보세요."
+            "특별히 불안하거나 지쳐 보이는 모습은 없어요. 먹고 마시는 모습이 많이 보여요."
         )
     else:
         chosen = events
-        answer = "기분을 정확히 알 수는 없어요. 대신 가장 눈에 띄는 모습을 아래 장면으로 보여드려요."
+        answer = "뚜렷한 기분 변화는 보이지 않아요. 가장 눈에 띄는 모습을 아래 장면으로 보여드려요."
+
+    llm_answer = _answer_state_with_llm(query, events)
+    if llm_answer:
+        answer = llm_answer
 
     chosen = sorted(chosen, key=lambda e: float(e.get("interestingness") or 0.0), reverse=True)
     evidence, matched = [], []
@@ -775,7 +810,7 @@ def _run_state_query(
     return {
         "query": query, "video_id": video_id, "answer": answer,
         "results": evidence, "evidence_items": evidence,
-        "behavior_events": matched, "used_llm": False,
+        "behavior_events": matched, "used_llm": bool(llm_answer),
     }
 
 
