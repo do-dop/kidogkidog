@@ -483,7 +483,7 @@
 .app-shell[data-theme="light"] .search-hero-inner {
   align-items: flex-start;
   gap: 24px;
-  max-width: 680px;
+  max-width: 800px;
   margin: 0;
   text-align: left;
 }
