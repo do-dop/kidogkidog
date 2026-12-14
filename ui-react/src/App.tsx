@@ -1321,7 +1321,7 @@ export default function App() {
       ]);
     }
 
-    setQuery(nextQuery);
+    setQuery(""); // 대화처럼 다음 질문을 바로 입력할 수 있게 비운다
     setSubmittedQuery(nextQuery);
     setSubmitted(true);
     setSearchRunId((id) => id + 1);
@@ -1805,7 +1805,7 @@ export default function App() {
                 <div className="search-hero-glow glow-b" aria-hidden="true" />
                 <div className="search-hero-glow glow-c" aria-hidden="true" />
                 <PawMark className="search-hero-mascot" />
-                <img className="home2-mascot" src="/home2/mascot@3x.jpg" alt="꼬리를 흔들며 인사하는 KIDOGKIDOG 마스코트 로봇 강아지" />
+                <img className="home2-mascot" src="/home2/mascot-esrgan.jpg" alt="꼬리를 흔들며 인사하는 KIDOGKIDOG 마스코트 로봇 강아지" />
                 <div className="home2-hero-fade" aria-hidden="true" />
                 <div className="home2-hello" aria-hidden="true">{petName === "코코" ? "hello, coco" : "hello"}</div>
                 <div className="search-hero-inner">
@@ -1822,7 +1822,7 @@ export default function App() {
                     <div className="search-bar-glow" aria-hidden="true" />
                     <form className="search-bar" onSubmit={submitSearch}>
                       <Icon>search</Icon>
-                      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="예: 강아지가 밥 먹는 장면 찾아줘" />
+                      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={submitted ? "이어서 물어보세요" : "예: 강아지가 밥 먹는 장면 찾아줘"} />
                       <button className={loading ? "loading" : ""} type="submit" disabled={loading}>
                         {loading && <span className="button-spinner" />}
                         <span className="search-submit-label">{loading ? "검색 중" : "검색"}</span>
@@ -1954,13 +1954,21 @@ export default function App() {
               <div className="search-page-inner">
                 <div ref={resultsRef} className="results-anchor" aria-hidden="true" />
                 {loading ? (
-                  <div className="search-loading-card">
-                    <span className="search-spinner" />
-                    <strong>AI가 영상을 검색하고 있어요</strong>
-                    <p>선택한 영상과 시간대에서 비슷한 장면을 찾는 중입니다.</p>
-                    {slowSearch && (
-                      <p className="slow-hint">서버가 쉬고 있다가 깨어나는 중이라 처음 한 번은 오래 걸릴 수 있어요. 잠시만 기다려 주세요.</p>
+                  <div className="search-results stack">
+                    {history.map((turn) => (
+                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult} />
+                    ))}
+                    {submittedQuery && (
+                      <div className="home2-userq" ref={turnRef}><span>{submittedQuery}</span></div>
                     )}
+                    <div className="search-loading-card">
+                      <span className="search-spinner" />
+                      <strong>AI가 영상을 검색하고 있어요</strong>
+                      <p>선택한 영상과 시간대에서 비슷한 장면을 찾는 중입니다.</p>
+                      {slowSearch && (
+                        <p className="slow-hint">서버가 쉬고 있다가 깨어나는 중이라 처음 한 번은 오래 걸릴 수 있어요. 잠시만 기다려 주세요.</p>
+                      )}
+                    </div>
                   </div>
                 ) : submitted ? (
                   <div className="search-results stack">

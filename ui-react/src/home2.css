@@ -434,14 +434,14 @@
   animation: home2-bob 7s ease-in-out infinite;
 }
 
-/* 원본이 800px라서 화면에 맞춰 키우면 흐려진다. 확대 폭에 상한을 두고 위쪽은 배경색으로 녹인다. */
+/* 원본(800px)을 Real-ESRGAN으로 4배 업스케일한 이미지. 위쪽은 배경색으로 녹인다. */
 .app-shell[data-theme="light"] .home2-mascot {
   display: block;
   position: absolute;
   z-index: 0;
   right: 0;
   bottom: 0;
-  width: min(74%, 1080px);
+  width: min(78%, 1400px);
   height: auto;
   aspect-ratio: 16 / 9;
   object-fit: cover;
@@ -1582,6 +1582,10 @@
 }
 
 .app-shell[data-theme="light"] .search-hero.compact {
+  /* 고정 검색창이 결과 카드 위에 그려지도록 히어로의 격리를 풀고 헤더(50)보다 낮게 올린다 */
+  isolation: auto;
+  overflow: visible;
+  z-index: 40;
   min-height: 0;
   padding: 104px 48px 20px;
   background: linear-gradient(180deg, #f4e6d6, #fbf4eb) !important;
