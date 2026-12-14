@@ -1551,7 +1551,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell" data-theme={theme}>
+    <div className="app-shell" data-theme={theme} data-screen={screen}>
       {menuOpen && <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
       <aside className={menuOpen ? "sidebar open" : "sidebar"}>
         <div className="brand">
@@ -1714,6 +1714,11 @@ export default function App() {
         <div className="content">
           {screen === "live" && (
             <section className="live-grid">
+              <header className="home2-pagehead">
+                <span className="home2-script">{petName === "코코" ? "Coco's moments" : "Latest moments"}</span>
+                <h1>최근 감지</h1>
+                <p>{petName}의 최근 녹화에서 분석된 행동을 확인하세요</p>
+              </header>
               <div className="stack">
                 <VideoPanel
                   label="최근 녹화"
@@ -1769,6 +1774,11 @@ export default function App() {
 
           {screen === "recordings" && (
             <section className="recording-page stack">
+              <header className="home2-pagehead">
+                <span className="home2-script">{petName === "코코" ? "Coco's archive" : "Archive"}</span>
+                <h1>녹화 영상</h1>
+                <p>{searchAllDates ? "" : ""}{selectedYear}년 {selectedMonth}월 {selectedDay}일</p>
+              </header>
               <DateFilter selectedYear={selectedYear} setSelectedYear={setSelectedYear} selectedMonth={selectedMonth} setSelectedMonth={setSelectedMonth} selectedDay={selectedDay} setSelectedDay={setSelectedDay} />
               <TimeChips value={timeFilter} onChange={setTimeFilter} />
               <BehaviorHighlights
