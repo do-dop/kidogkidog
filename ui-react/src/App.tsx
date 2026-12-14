@@ -1,7 +1,8 @@
 import { CSSProperties, FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { videoTitle } from "./videoTitles";
+import { selectHighlights } from "./highlightSelection";
 
-import { resolveSearchRecording, playbackOffsets } from "./searchPlayback";
+import { resolveSearchRecording, playbackOffsets, displayOffsets } from "./searchPlayback";
 
 type Screen = "live" | "recordings" | "search" | "chunkPlayback" | "searchPlayback" | "profile";
 type Theme = "dark" | "light";
@@ -57,6 +58,8 @@ type SearchResult = {
   startSeconds?: number;
   playbackStartSeconds?: number;
   playbackEndSeconds?: number;
+  displayStartSeconds?: number;
+  displayEndSeconds?: number;
   recordingId?: string;
   seekStartSeconds?: number;
   seekEndSeconds?: number;
@@ -362,23 +365,19 @@ function captureDateTime(recordedAt: string, seconds: number) {
     clockTime: `${value("hour")}:${value("minute")}:${value("second")}` };
 }
 
-function resultDateTime(recording: Recording | undefined, seconds: number) {
-  const durationSeconds = durationToSeconds(recording?.duration);
-  const offset = recording && durationSeconds && seconds <= durationSeconds + 1
-    ? Math.max(0, Math.floor(seconds))
-    : Math.max(0, Math.floor(seconds - (recording?.startSeconds ?? 0)));
-  const videoSeconds = (recording?.startSeconds ?? 0) + offset;
+function resultDateTime(recording: Recording | undefined, localSeconds: number, videoSeconds: number) {
+  const offset = Math.max(0, Math.floor(localSeconds));
   const hasCaptureTime = Boolean(recording?.recordedAt);
   const capture = recording?.recordedAt ? captureDateTime(recording.recordedAt, offset) : undefined;
-  const clockTime = capture?.clockTime ?? (hasCaptureTime && recording ? addSecondsToClockTime(recording.time, offset) : formatSeconds(videoSeconds));
+  const clockTime = formatSeconds(videoSeconds);
   const dateLabel = hasCaptureTime ? capture?.dateLabel ?? formatDateLabel(recording?.recordingDate) : undefined;
 
   return {
     clockTime,
     dateLabel,
-    displayDateTime: hasCaptureTime ? [dateLabel, clockTime].filter(Boolean).join(" ") : `영상 시작 후 ${clockTime}`,
-    offsetLabel: hasCaptureTime ? `청크 +${formatSeconds(offset)}` : `영상 시작 후 ${clockTime}`,
-    chunkLabel: hasCaptureTime && recording?.duration ? `${recording.time}부터 ${recording.duration}` : undefined,
+    displayDateTime: `영상 시작 후 ${clockTime}`,
+    offsetLabel: `영상 시작 후 ${clockTime}`,
+    chunkLabel: undefined,
   };
 }
 
@@ -407,7 +406,7 @@ function mapApiResults(payload: ApiQueryResult, items: Recording[] = []): Search
     const seconds = Number(result.representative_timestamp ?? result.timestamp ?? 0);
     const playbackStart = Number(result.playback_start ?? seconds);
     const playbackEnd = result.playback_end !== undefined ? Number(result.playback_end) : undefined;
-    const { recording, chunkRelative } = resolveSearchRecording(result, items);
+    const { recording, chunkRelative, chunkStartSeconds } = resolveSearchRecording(result, items);
     const frameImageUrl = (s3Key?: string) => s3Key ? mediaUrl(`/media/s3?key=${encodeURIComponent(s3Key)}&w=${THUMBNAIL_WIDTH}`) : undefined;
     const frameThumbnailUrl = frameImageUrl(result.s3_key);
     const stepFrames: StepFrame[] = (result.step_frames ?? []).flatMap((frame) => {
@@ -416,8 +415,9 @@ function mapApiResults(payload: ApiQueryResult, items: Recording[] = []): Search
     });
     // 검색한 순간의 썸네일을 우선해 카드와 재생 장면을 일치시킨다.
     const thumbnailUrl = frameThumbnailUrl || recording?.thumbnailUrl;
-    const dateTime = resultDateTime(recording, seconds);
     const offsets = playbackOffsets(playbackStart, playbackEnd, recording?.startSeconds ?? 0, chunkRelative);
+    const display = displayOffsets(seconds, playbackStart, playbackEnd, chunkStartSeconds, chunkRelative);
+    const dateTime = resultDateTime(recording, chunkRelative ? seconds : seconds - (recording?.startSeconds ?? 0), display.moment);
     const playbackStartSeconds = offsets.start;
     const playbackEndSeconds = offsets.end;
     const eventStart = result.event_start;
@@ -425,7 +425,7 @@ function mapApiResults(payload: ApiQueryResult, items: Recording[] = []): Search
     const noteParts = [];
 
     if (playbackEnd !== undefined) {
-      noteParts.push(`재생 구간: ${formatSeconds(playbackStart)}~${formatSeconds(playbackEnd)}`);
+      noteParts.push(`영상 구간: ${formatSeconds(display.start)}~${formatSeconds(display.end!)}`);
     }
     if (Number(result.merged_frame_count) > 1) {
       noteParts.push(`인접 프레임 ${result.merged_frame_count}개 통합`);
@@ -462,6 +462,8 @@ function mapApiResults(payload: ApiQueryResult, items: Recording[] = []): Search
       startSeconds: seconds,
       playbackStartSeconds,
       playbackEndSeconds,
+      displayStartSeconds: display.start,
+      displayEndSeconds: display.end,
       recordingId: recording?.id,
       seekStartSeconds: playbackStart,
       seekEndSeconds: playbackEnd,
@@ -476,7 +478,7 @@ function mapApiResults(payload: ApiQueryResult, items: Recording[] = []): Search
       eventStart,
       eventEnd,
       representativeTimestamp: seconds,
-      timelineSeconds: (recording?.startSeconds ?? 0) + playbackStartSeconds,
+      timelineSeconds: display.start,
       matchedSceneCount: result.matched_scene_count,
       relatedScenes,
     };
@@ -537,15 +539,17 @@ async function clampResultsToMediaDuration(results: SearchResult[], items: Recor
     const playbackEnd = Math.min(result.playbackEndSeconds, mediaDuration);
     if (playbackEnd >= result.playbackEndSeconds) return { ...result, relatedScenes };
 
+    const displayEnd = (result.displayStartSeconds ?? playbackStart) - playbackStart + playbackEnd;
     const updatedNote = result.note.replace(
-      /재생 구간: [^·]+/,
-      `재생 구간: ${formatSeconds(playbackStart)}~${formatSeconds(playbackEnd)}`,
+      /영상 구간: [^·]+/,
+      `영상 구간: ${formatSeconds(result.displayStartSeconds ?? playbackStart)}~${formatSeconds(displayEnd)}`,
     );
     return {
       ...result,
       note: updatedNote,
       duration: formatDuration(Math.max(0, playbackEnd - playbackStart)),
       playbackEndSeconds: playbackEnd,
+      displayEndSeconds: displayEnd,
       relatedScenes,
     };
   }));
@@ -587,7 +591,26 @@ function searchPlaybackSegments(result: SearchResult, items: Recording[]): Playb
   return segments;
 }
 
+// 행동 기록이나 원본 영상으로 확인한 결과. 점수가 검색어 유사도가 아니라서 유사도처럼 다루지 않는다.
+const MATCH_LABELS: Record<string, string> = {
+  behavior_event: "행동 기록",
+  related_event: "관련 기록",
+  verified_video: "영상 확인",
+  verified_start_state: "영상 확인",
+};
+
+// 답변 문장에 섞인 영상 ID는 화면에서 쓰는 영상 이름으로 바꿔 보여준다.
+function nameVideosInAnswer(answer: string, results: SearchResult[]) {
+  return results.reduce((text, { videoId }) => {
+    if (!videoId || videoTitle(videoId) === videoId) return text;
+    return text.split(`${videoId} `).join(`${videoTitle(videoId)} 영상 `);
+  }, answer);
+}
+
 function pickRelevantResults(items: SearchResult[]) {
+  // 이미 일치가 확인된 결과는 점수 차이로 숨기지 않는다. 답변이 말한 장면이 모두 보여야 한다.
+  if (items.every((item) => MATCH_LABELS[item.matchLevel ?? ""])) return items;
+
   const sortedItems = [...items].sort((a, b) => b.score - a.score).slice(0, 3);
   const topScore = sortedItems[0]?.score;
 
@@ -839,7 +862,7 @@ export default function App() {
   const [suggestionRefreshToken, setSuggestionRefreshToken] = useState(0);
   const [s3Recordings, setS3Recordings] = useState<Recording[]>([]);
   const [behaviorEvents, setBehaviorEvents] = useState<BehaviorEvent[]>([]);
-  const [behaviorNotice, setBehaviorNotice] = useState("");
+  const [measuredSeconds, setMeasuredSeconds] = useState<Record<string, number>>({});
   const [apiNotice, setApiNotice] = useState("");
   const [activeResult, setActiveResult] = useState<SearchResult | null>(null);
   const [playbackRevision, setPlaybackRevision] = useState(0);
@@ -987,8 +1010,39 @@ export default function App() {
     };
   }, [recordingsRefreshToken]);
 
+  // 서버는 청크 길이를 모두 60초로 알려주지만 영상의 마지막 청크는 더 짧을 수 있어, 영상 정보에서 실제 길이를 읽는다.
+  useEffect(() => {
+    let ignore = false;
+
+    async function measureLastChunks() {
+      const lastChunks = groupRecordingsByVideo(s3Recordings).map((group) => group.chunks[group.chunks.length - 1]);
+
+      // 브라우저의 동시 연결 수를 넘지 않게 나눠서 읽는다.
+      for (let index = 0; index < lastChunks.length && !ignore; index += 4) {
+        const measured = await Promise.all(lastChunks.slice(index, index + 4).map(async (chunk) => [chunk.id, await loadRecordingDuration(chunk)] as const));
+        if (ignore) return;
+        setMeasuredSeconds((current) => ({
+          ...current,
+          ...Object.fromEntries(measured.filter((entry): entry is readonly [string, number] => entry[1] !== undefined)),
+        }));
+      }
+    }
+
+    measureLastChunks();
+
+    return () => {
+      ignore = true;
+    };
+  }, [s3Recordings]);
+
   // 데모 녹화는 썸네일과 영상이 없어 실제 청크처럼 보이면 안 되므로 목록에는 섞지 않는다.
-  const recordingItems = s3Recordings;
+  const recordingItems = useMemo(
+    () => s3Recordings.map((recording) => {
+      const seconds = measuredSeconds[recording.id];
+      return seconds === undefined ? recording : { ...recording, duration: formatDuration(seconds), durationSeconds: seconds };
+    }),
+    [s3Recordings, measuredSeconds],
+  );
   const searchVideoOptions = useMemo(
     () => Array.from(new Set(recordingItems.map((recording) => recording.videoId).filter(Boolean))) as string[],
     [recordingItems],
@@ -1110,12 +1164,10 @@ export default function App() {
 
         if (!ignore) {
           setBehaviorEvents(nextEvents.length > 0 ? nextEvents : []);
-          setBehaviorNotice(nextEvents.length > 0 ? "DB 메타데이터에서 주요 행동을 불러왔습니다." : "DB에 표시할 주요 행동 이벤트가 아직 없습니다.");
         }
       } catch {
         if (!ignore) {
           setBehaviorEvents([]);
-          setBehaviorNotice("행동 이벤트 API에 연결하지 못했습니다.");
         }
       }
     }
@@ -1125,7 +1177,7 @@ export default function App() {
     return () => {
       ignore = true;
     };
-  }, [recordingItems, selectedSearchVideoId, behaviorRefreshToken]);
+  }, [s3Recordings, selectedSearchVideoId, behaviorRefreshToken]);
 
   const filteredRecordings = useMemo(
     () => recordingItems.filter((recording) => {
@@ -1152,14 +1204,13 @@ export default function App() {
   );
 
   const highlightedBehaviors = useMemo(
-    () => behaviorEvents
+    () => selectHighlights(behaviorEvents
       .map((event) => ({
         event,
         recording: recordingItems.find((recording) => eventMatchesRecording(event, recording)),
       }))
       .filter((item): item is { event: BehaviorEvent; recording: Recording } => Boolean(item.recording))
-      .sort((a, b) => scoreBehavior(b.event) - scoreBehavior(a.event))
-      .slice(0, 5),
+    , 5),
     [behaviorEvents, recordingItems],
   );
 
@@ -1298,7 +1349,7 @@ export default function App() {
       // 시퀀스와 집계는 점수로 걸러내지 않고 근거 구간을 전부 보여준다.
       const rankedResults = payload.query_type === "sequence" || aggregate ? mappedResults : pickRelevantResults(mappedResults);
       const nextResults = await clampResultsToMediaDuration(rankedResults, recordingItems);
-      setAnswer(payload.answer || `${nextQuery}와 관련된 장면을 찾았어요.`);
+      setAnswer(nameVideosInAnswer(payload.answer || `${nextQuery}와 관련된 장면을 찾았어요.`, nextResults));
       setClarification(payload.clarification ?? null);
       setResultQueryType(payload.query_type === "sequence" ? "sequence" : aggregate ? "aggregate" : "search");
       setAggregateResult(aggregate);
@@ -1686,7 +1737,6 @@ export default function App() {
               <TimeChips value={timeFilter} onChange={setTimeFilter} />
               <BehaviorHighlights
                 items={highlightedBehaviors}
-                notice={behaviorNotice}
                 petName={petName}
                 onOpen={(recording) => openRecording(recording)}
               />
@@ -1709,12 +1759,16 @@ export default function App() {
                 <div className="search-hero-glow glow-b" aria-hidden="true" />
                 <div className="search-hero-glow glow-c" aria-hidden="true" />
                 <PawMark className="search-hero-mascot" />
+                <img className="home2-mascot" src="/home2/mascot@2x.jpg" alt="꼬리를 흔들며 인사하는 KIDOGKIDOG 마스코트 로봇 강아지" />
+                <div className="home2-hero-fade" aria-hidden="true" />
+                <div className="home2-hello" aria-hidden="true">{petName === "코코" ? "hello, coco" : "hello"}</div>
                 <div className="search-hero-inner">
                   <div className="search-heading">
                     <Icon filled>auto_awesome</Icon>
                     <strong>AI 영상 검색</strong>
                   </div>
-                  <h2>{petName}의 하루 중 무엇이 궁금하세요?</h2>
+                  <h2>{petName}의 하루 중<br />무엇이 궁금하세요?</h2>
+                  <p className="home2-lead">"{petName}가 밥 먹는 장면"처럼 입력하면 AI가 하루 영상에서 관련 구간을 찾아드려요.</p>
                   <div className="search-bar-wrap">
                     <div className="search-bar-glow" aria-hidden="true" />
                     <form className="search-bar" onSubmit={submitSearch}>
@@ -1722,7 +1776,8 @@ export default function App() {
                       <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="예: 강아지가 밥 먹는 장면 찾아줘" />
                       <button className={loading ? "loading" : ""} type="submit" disabled={loading}>
                         {loading && <span className="button-spinner" />}
-                        {loading ? "검색 중" : "검색"}
+                        <span className="search-submit-label">{loading ? "검색 중" : "검색"}</span>
+                        {!loading && <span className="search-submit-icon" aria-hidden="true"><Icon>search</Icon></span>}
                       </button>
                     </form>
                   </div>
@@ -1835,28 +1890,6 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                  <div className="feature-matrix-grid">
-                    {[
-                      { icon: "search", title: "행동 검색", desc: "밥 먹기, 물 마시기 같은 행동 장면을 찾아줘요", example: "강아지가 밥 먹는 장면 찾아줘" },
-                      { icon: "arrow_right_alt", title: "순서 검색", desc: "어떤 장면 다음에 뭐가 나왔는지 순서대로 보여줘요", example: "수영장 장면 다음에는 뭐가 나와?" },
-                      { icon: "bar_chart", title: "횟수 검색", desc: "행동이 몇 번 감지됐는지 구간과 함께 알려줘요", example: "강아지가 몇 번 물을 마셨어?" },
-                    ].map((card) => (
-                      <button
-                        type="button"
-                        className="feature-matrix-card"
-                        key={card.title}
-                        onClick={() => applySuggestion(card.example)}
-                        title={`예: ${card.example}`}
-                      >
-                        <div className="feature-matrix-icon"><Icon>{card.icon}</Icon></div>
-                        <div>
-                          <strong>{card.title}</strong>
-                          <p>{card.desc}</p>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-
                   <button
                     type="button"
                     className="search-hero-scroll-cue"
@@ -1883,6 +1916,9 @@ export default function App() {
                 ) : submitted ? (
                   <div className="search-results stack">
                     {apiNotice && <p className="notice">{apiNotice}</p>}
+                    {submittedQuery && (
+                      <div className="home2-userq"><span>{submittedQuery}</span></div>
+                    )}
                     <div className={showInlinePlayer ? "results-split" : "results-flat"}>
                     <div className="results-main stack">
                     {resultQueryType === "search" && <div className="answer-card">
@@ -1949,7 +1985,7 @@ export default function App() {
                           <>
                             <div className="result-header">
                               <strong>관련 영상 {visibleResults.length}개</strong>
-                              <span>{visibleResults.some((result) => result.matchLevel === "object_label") ? "객체 감지 장면" : "유사도 순"}</span>
+                              <span>{visibleResults.some((result) => result.matchLevel === "related_event" || result.matchLevel === "related") ? "비슷한 장면 · 세부 조건 미확인" : visibleResults.some((result) => result.matchLevel === "object_label") ? "객체 감지 장면" : visibleResults.every((result) => MATCH_LABELS[result.matchLevel ?? ""]) ? "일치 장면" : "유사도 순"}</span>
                             </div>
                             <div className="result-grid">
                               {visibleResults.map((result) => (
@@ -1973,12 +2009,12 @@ export default function App() {
                           playbackSegments={searchPlaybackSegments(playbackResult, recordingItems)}
                         />
                         <dl className="results-player-meta">
-                          <dt>{playbackResult.dateLabel ? "촬영 시각" : "영상 위치"}</dt>
+                          <dt>영상 위치</dt>
                           <dd>{playbackResult.displayDateTime || playbackResult.time}</dd>
                           {playbackResult.playbackEndSeconds !== undefined && (
                             <>
-                              <dt>재생 구간</dt>
-                              <dd>{formatSeconds(playbackResult.playbackStartSeconds ?? 0)} - {formatSeconds(playbackResult.playbackEndSeconds)}</dd>
+                              <dt>영상 구간</dt>
+                              <dd>{formatSeconds(playbackResult.displayStartSeconds ?? 0)} - {formatSeconds(playbackResult.displayEndSeconds ?? playbackResult.playbackEndSeconds)}</dd>
                             </>
                           )}
                           {resultQueryType === "search" && playbackResult.objects.length > 0 && (
@@ -2020,31 +2056,70 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="empty-state">
-                    <Icon filled>auto_awesome</Icon>
-                    <strong>무엇이든 자연어로 물어보세요</strong>
-                    <p>"{petName}가 밥 먹는 장면"처럼 입력하면 AI가 하루 영상에서 관련 구간을 찾아드려요.</p>
-                  </div>
+                  <section className="home2-examples" aria-label="검색 예시">
+                    <div className="home2-examples-head">
+                      <span className="home2-pill">AI 영상 검색</span>
+                      <h2>말하듯 물어보면<br />그 장면을 찾아드려요</h2>
+                      <span className="home2-examples-sub">검색 결과 예시 · 카드를 누르면 질문으로 이어져요</span>
+                    </div>
+                    <div className="home2-examples-grid">
+                      {[
+                        { key: "action", label: "행동 검색", q: "사료 그릇에 접근한 장면이 있어?", a: "밥 먹는 장면을 영상 2개에서 찾았어요." },
+                        { key: "order", label: "순서 검색", q: "오늘 뭐했어?", a: "영상에서 확인된 행동을 시간순으로 정리했어요." },
+                        { key: "count", label: "횟수 검색", q: "밥 몇번 먹었어?", a: "음식을 먹는 장면이 11개 구간에서 확인됐어요." },
+                      ].map((card) => (
+                        <button type="button" className="home2-example lift" key={card.key} onClick={() => applySuggestion(card.q)} title={`질문하기: ${card.q}`}>
+                          <span className="home2-example-label">{card.label}</span>
+                          <span className="home2-bubble">{card.q}</span>
+                          <span className="home2-reply">
+                            <span className="home2-reply-avatar" aria-hidden="true"><img src="/home2/mascot.png" alt="" /></span>
+                            <span>{card.a}</span>
+                          </span>
+                          {card.key === "action" && (
+                            <span className="home2-shot">
+                              <span className="home2-shot-img"><img src="/home2/ex-action.jpg" alt="" /><span className="home2-shot-badge">▶ 00:39</span></span>
+                              <span className="home2-shot-cap">자동 급식기 앞의 반려동물 · 구간 00:11–01:07</span>
+                            </span>
+                          )}
+                          {card.key === "order" && (
+                            <span className="home2-steps">
+                              {[
+                                { img: "ex-order-a", t: "A · 장난감 인형 떨어뜨리기" },
+                                { img: "ex-order-b", t: "B · 8자 장난감 밀기" },
+                                { img: "ex-order-c", t: "C · 사람 곁에 있기" },
+                              ].map((step) => (
+                                <span className="home2-step" key={step.img}><img src={`/home2/${step.img}.jpg`} alt="" /><b>{step.t}</b></span>
+                              ))}
+                            </span>
+                          )}
+                          {card.key === "count" && (
+                            <span className="home2-count">
+                              <span className="home2-count-num"><i>11</i> 회</span>
+                              <span>감지된 행동 구간 기준<br />발생 목록에서 장면 확인</span>
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
                 )}
 
+                <BehaviorHighlights
+                  items={highlightedBehaviors}
+                  petName={petName}
+                  onOpen={(recording) => openRecording(recording)}
+                />
+
                 <div className="home-rec" ref={recordingsRef}>
-                  <div className="home-rec-head">
-                    <h2>최근 녹화 영상</h2>
-                    <p>{searchAllDates ? "전체 날짜" : `${selectedYear}년 ${selectedMonth}월 ${selectedDay}일`} · 총 {filteredRecordings.length}개 클립 · 눌러서 바로 재생</p>
-                  </div>
-                  <div className="home-recordings-head">
-                    <div>
-                      <span>시간대 필터</span>
-                      <strong>{timeFilter === "all" ? "전체 시간대" : `${timeFilter} 영상`}</strong>
+                  <div className="home-rec-top">
+                    <div className="home-rec-head">
+                      <h2>최근 녹화 영상</h2>
+                      <p>{searchAllDates ? "전체 날짜" : `${selectedYear}년 ${selectedMonth}월 ${selectedDay}일`} · 총 {filteredRecordings.length}개 클립 · 눌러서 바로 재생</p>
                     </div>
-                    <TimeChips value={timeFilter} onChange={setTimeFilter} compact />
+                    <div className="home-rec-filter">
+                      <TimeChips value={timeFilter} onChange={setTimeFilter} compact />
+                    </div>
                   </div>
-                  <BehaviorHighlights
-                    items={highlightedBehaviors}
-                    notice={behaviorNotice}
-                    petName={petName}
-                    onOpen={(recording) => openRecording(recording)}
-                  />
                   <div className="home-rec-grid">
                     {recentRecordings.map((clip) => (
                       <HomeClipTile key={clip.id} clip={clip} eventCount={eventsForRecording(clip, behaviorEvents).length} chunkCount={chunkCountByVideo.get(clip.videoId ?? "") ?? 1} onOpen={() => openRecording(clip)} />
@@ -2063,6 +2138,7 @@ export default function App() {
                 </div>
 
                 <div className="brand-callout-banner">
+                  <span className="home2-foot-avatar" aria-hidden="true"><img src="/home2/mascot.png" alt="" /></span>
                   <div className="brand-callout-content">
                     <span className="brand-callout-kicker">KIDOGKIDOG PET AI PLATFORM</span>
                     <h2>A Small Moment Makes a Big Memory</h2>
@@ -2073,6 +2149,7 @@ export default function App() {
                     <strong>KIDOGKIDOG</strong>
                     <span>Smart Pet Cam AI</span>
                   </div>
+                  <div className="home2-watermark" aria-hidden="true">KIDOGKIDOG</div>
                 </div>
               </div>
             </section>
@@ -2167,7 +2244,7 @@ export default function App() {
                   <ChunkTimeline chunks={currentVideoRecordings} activeId={activeRecording.id} onSelect={setActiveRecording} />
                   <div className="chunk-info-grid">
                     <Metric icon="movie" label="원본 영상" value={videoTitle(activeRecording.videoId)} />
-                    <Metric icon="schedule" label="현재 구간" value={`${activeRecording.recordedAt ? activeRecording.time : `영상 ${activeRecording.time}`} · ${activeRecording.duration}`} />
+                    <Metric icon="schedule" label="현재 구간" value={`${activeRecording.recordedAt ? activeRecording.time : `영상 ${activeRecording.time}`} · ${recordingItems.find((item) => item.id === activeRecording.id)?.duration ?? activeRecording.duration}`} />
                   </div>
                   <div className="button-row">
                     <button className="secondary-button" onClick={() => stepRecording(-1)}><Icon>skip_previous</Icon>이전 청크</button>
@@ -2178,7 +2255,7 @@ export default function App() {
                   <div className="chunk-detail-card">
                     <span>청크 정보</span>
                     <strong>{activeRecording.note || activeRecording.id}</strong>
-                    <p>이 영상은 1분 단위 구간으로 나뉘어 저장돼 있어요. 한 구간이 끝나면 다음 구간이 이어서 재생됩니다.</p>
+                    {currentVideoRecordings.length > 1 && <p>이 영상은 1분 단위 구간으로 나뉘어 저장돼 있어요. 한 구간이 끝나면 다음 구간이 이어서 재생됩니다.</p>}
                   </div>
                   <BehaviorEventPanel videoEvents={activeVideoEvents} chunkEvents={activeRecordingEvents} recording={activeRecording} />
                   <button className="primary-button" onClick={() => {
@@ -2609,12 +2686,10 @@ function TimeRangeBar({
 
 function BehaviorHighlights({
   items,
-  notice,
   petName,
   onOpen,
 }: {
   items: Array<{ event: BehaviorEvent; recording: Recording }>;
-  notice: string;
   petName: string;
   onOpen: (recording: Recording, event?: BehaviorEvent) => void;
 }) {
@@ -2625,24 +2700,36 @@ function BehaviorHighlights({
   return (
     <section className="behavior-strip">
       <div className="behavior-strip-head">
-        <div>
-          <span>오늘 발견한 주요행동</span>
-          <strong>눈에 띄는 구간 {items.length}개</strong>
-        </div>
-        <p>{notice}</p>
+        <span><Icon filled>auto_awesome</Icon><i className="home2-script">{petName === "코코" ? "Coco's little moments" : "Little moments"}</i><em className="home2-kicker-ko">주요 행동</em></span>
+        <strong>눈에 띄는 순간 {items.length}개</strong>
       </div>
-      <div className="behavior-row">
-        {items.map(({ event, recording }) => (
-          <button className="behavior-card" key={`${event.id}-${recording.id}`} onClick={() => onOpen(recording, event)}>
-            <div className="behavior-icon"><Icon filled>auto_awesome</Icon></div>
-            <div>
-              <span>{[behaviorTimeLabel(event, recording), recording.period].filter(Boolean).join(" · ")}</span>
-              <strong>{behaviorTitle(event)}</strong>
-              <p>{event.summary || `${petName}의 행동 변화가 감지된 구간입니다.`}</p>
-            </div>
-            <span className="behavior-score">{scoreBehavior(event)}%</span>
-          </button>
-        ))}
+      {/* 다섯 장이면 첫 장을 크게 두어 빈칸 없이 채운다. */}
+      <div className={items.length === 5 ? "behavior-row featured" : "behavior-row"}>
+        {items.map(({ event, recording }) => {
+          const frames = event.source_frames ?? [];
+          const frameKey = frames[Math.floor(frames.length / 2)]?.s3_key;
+          const thumbnailUrl = frameKey
+            ? resizedThumbnailUrl(mediaUrl(`/media/s3?key=${encodeURIComponent(frameKey)}`))
+            : recording.thumbnailUrl;
+
+          return (
+            <button className="behavior-card" type="button" key={`${event.id}-${recording.id}`} onClick={() => onOpen(recording, event)}>
+              <div className="behavior-thumb" style={{ background: gradients[recording.thumb] }}>
+                {thumbnailUrl && <img src={thumbnailUrl} alt="" loading="lazy" />}
+                <span className="behavior-time">{[behaviorTimeLabel(event, recording), recording.period].filter(Boolean).join(" · ")}</span>
+                <span className="behavior-play"><Icon filled>play_arrow</Icon></span>
+              </div>
+              <div className="behavior-body">
+                <strong>{event.action || "행동"}</strong>
+                <p>{event.summary || `${petName}의 행동 변화가 감지된 구간입니다.`}</p>
+                <div className="behavior-tags">
+                  {recording.videoId && <span><Icon>movie</Icon>{videoTitle(recording.videoId)}</span>}
+                  {event.target_object && <em>{event.target_object}</em>}
+                </div>
+              </div>
+            </button>
+          );
+        })}
       </div>
     </section>
   );
@@ -2856,12 +2943,12 @@ function ResultCard({ result, active = false, onOpen }: { result: SearchResult; 
           {result.dateLabel && <small>{result.dateLabel}</small>}
           <strong>{result.clockTime || result.time}</strong>
         </span>
-        <span className="score-pill">{result.matchLevel === "object_label" ? "객체 감지" : `유사도 ${score}`}</span>
+        <span className="score-pill">{result.matchLevel === "object_label" ? "객체 감지" : MATCH_LABELS[result.matchLevel ?? ""] ?? `유사도 ${score}`}</span>
         <div className="play-circle"><Icon filled>play_arrow</Icon></div>
       </div>
       <div className="result-body">
         <strong>{result.note}</strong>
-        <p>{[result.chunkLabel, result.offsetLabel].filter(Boolean).join(" · ")}</p>
+        <p>{[result.videoId && videoTitle(result.videoId), result.chunkLabel, result.offsetLabel].filter(Boolean).join(" · ")}</p>
         <div className="tag-row">{tagList(result.objects)}</div>
       </div>
     </button>
