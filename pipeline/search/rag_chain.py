@@ -148,6 +148,11 @@ def run_rag_query(
     event_end: float | None = None,
 ) -> dict:
     query = normalize_search_query(query)
+    # 기분·상태를 묻는 질문은 장면 이름이 아니라 모습으로 답해야 한다.
+    if is_state_question(query) and classify_with_rules(query).question_type != QuestionType.AGGREGATE:
+        state_result = _run_state_query(query, video_id, top_k, recording_date, time_range)
+        if state_result is not None:
+            return state_result
     # Question meaning is assessed before retrieval. An unrelated event must
     # never become an answer just because it has the highest similarity score.
     from pipeline.search.query_clarification import needs_scene_clarification
@@ -675,6 +680,102 @@ def _run_action_scene_query(
         "evidence_items": evidence,
         "behavior_events": matched_events,
         "used_llm": False,
+    }
+
+
+STATE_QUESTION_PATTERN = re.compile(
+    r"기분|감정|컨디션|상태가|어때\s*보|어떤\s*것\s*같|행복|슬퍼|슬프|우울|화났|화나|신났|신나|"
+    r"외로|심심|스트레스|불안|편안|무서워|겁먹|졸려|피곤"
+)
+
+# (이름, 장면 패턴, 답변에 쓸 문장) — 영상에 보이는 모습으로만 말한다.
+_STATE_BUCKETS = (
+    ("calm", re.compile(r"잠|자고|자는|누워|누운|엎드|쉬고|쉬는|웅크|낮잠|그루밍|핥|졸"),
+     "편안하게 쉬는 모습", "편안해 보여요"),
+    ("lively", re.compile(r"뛰|달리|놀|장난|점프|꼬리.{0,4}흔|신나|활발|활동적|활기|돌아다"),
+     "활발하게 움직이는 모습", "활기차 보여요"),
+    ("alert", re.compile(r"짖|경계|두리번|서성|떨|도망|숨"),
+     "주변을 살피거나 서성이는 모습", "조금 긴장한 것처럼 보여요"),
+    ("eating", re.compile(r"먹|마시|마셔|식사|사료|(?<![가-힣])물을"),
+     "먹거나 마시는 모습", None),
+)
+
+
+def is_state_question(query: str) -> bool:
+    return bool(STATE_QUESTION_PATTERN.search(query or ""))
+
+
+def _event_state_bucket(event: dict[str, Any]) -> str | None:
+    text = f"{event.get('summary') or ''} {event.get('action') or ''}"
+    return next((name for name, pattern, _, _ in _STATE_BUCKETS if pattern.search(text)), None)
+
+
+def _run_state_query(
+    query: str,
+    video_id: str | None,
+    top_k: int,
+    recording_date: str | None,
+    time_range: dict[str, int] | None,
+) -> dict[str, Any] | None:
+    """기분·상태 질문. 감정을 단정하지 않고, 영상에서 많이 보이는 모습을 근거로 답한다."""
+    try:
+        has_filter = _has_datetime_filter(recording_date, time_range)
+        events = get_top_behavior_events(video_id=video_id, limit=200 if has_filter else 40)
+        events = _deduplicate_behavior_events(_filter_events_by_datetime(events, recording_date, time_range))
+    except Exception as exc:
+        print(f"상태 질문 이벤트 조회 실패: {exc}", flush=True)
+        return None
+
+    if not events:
+        return {
+            "query": query, "video_id": video_id,
+            "answer": "기분은 영상만으로 정확히 알기 어렵고, 이 범위에는 살펴볼 행동 기록도 아직 없어요.",
+            "results": [], "evidence_items": [], "behavior_events": [], "used_llm": False,
+        }
+
+    buckets: dict[str, list[dict[str, Any]]] = {}
+    for event in events:
+        name = _event_state_bucket(event)
+        if name:
+            buckets.setdefault(name, []).append(event)
+
+    # 먹고 마시는 모습은 기분의 단서가 아니다. 쉬거나 움직이거나 경계하는 모습이 있으면 그쪽을 먼저 본다.
+    mood_buckets = {name: rows for name, rows in buckets.items() if name != "eating"}
+    if mood_buckets:
+        top_name = max(mood_buckets, key=lambda name: len(mood_buckets[name]))
+        _, _, scene_label, mood_label = next(b for b in _STATE_BUCKETS if b[0] == top_name)
+        chosen = mood_buckets[top_name]
+        answer = (
+            f"기분을 정확히 알 수는 없어요. 다만 영상에서 눈에 띄는 모습은 {scene_label}이라 "
+            f"{mood_label}. 아래 장면에서 직접 확인해 보세요."
+        )
+    elif buckets:
+        chosen = buckets["eating"]
+        answer = (
+            "기분을 정확히 알 수는 없어요. 영상에서는 먹거나 마시는 모습이 많이 보여요. "
+            "아래 장면에서 직접 확인해 보세요."
+        )
+    else:
+        chosen = events
+        answer = "기분을 정확히 알 수는 없어요. 대신 가장 눈에 띄는 모습을 아래 장면으로 보여드려요."
+
+    chosen = sorted(chosen, key=lambda e: float(e.get("interestingness") or 0.0), reverse=True)
+    evidence, matched = [], []
+    for event in chosen:
+        frames = _frames_from_behavior_events([event], video_id=video_id, limit=1)
+        if not frames or not frames[0].get("s3_key"):
+            continue
+        frame = _attach_event_window_to_frames(frames, event)[0]
+        frame["summary"] = event.get("summary")
+        evidence.append(frame)
+        matched.append(event)
+        if len(evidence) >= max(top_k, 3):
+            break
+
+    return {
+        "query": query, "video_id": video_id, "answer": answer,
+        "results": evidence, "evidence_items": evidence,
+        "behavior_events": matched, "used_llm": False,
     }
 
 
