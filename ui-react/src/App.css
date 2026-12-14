@@ -21,6 +21,11 @@ body {
   background-color: #120e0a;
 }
 
+html, #root {
+  width: 100%;
+  min-width: 0;
+}
+
 button,
 input,
 select,

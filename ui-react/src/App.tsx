@@ -855,6 +855,9 @@ export default function App() {
   const [clarificationDraft, setClarificationDraft] = useState("");
   const [results, setResults] = useState<SearchResult[]>([]);
   const [submitted, setSubmitted] = useState(false);
+  // 대화처럼 쌓이는 지난 질문들(현재 질문은 위의 상태가 들고 있다).
+  const [history, setHistory] = useState<PastTurnData[]>([]);
+  const turnRef = useRef<HTMLDivElement | null>(null);
   // 기본은 전체 날짜. 날짜 하나로 고정하면 다른 날짜의 영상이 검색에서 보이지 않는다.
   const [searchAllDates, setSearchAllDates] = useState(true);
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -899,7 +902,7 @@ export default function App() {
   useEffect(() => {
     // 검색 결과는 검색창 아래 한참 떨어져 있어서, 검색을 시작하면 그 영역으로 이동한다.
     if (searchRunId === 0) return;
-    resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    (turnRef.current ?? resultsRef.current)?.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [searchRunId]);
   const [scrolled, setScrolled] = useState(false);
 
@@ -1148,6 +1151,7 @@ export default function App() {
     if (previousSearchVideoId.current) {
       setQuery("");
       setSubmitted(false);
+      setHistory([]);
       setAnswer("");
       setResults([]);
       setActiveResult(null);
@@ -1318,12 +1322,22 @@ export default function App() {
     setScreen("chunkPlayback");
   }
 
-  async function runSearch(searchText: string) {
+  async function runSearch(searchText: string, sourceOverride?: SuggestedQuestion | null) {
     const nextQuery = searchText.trim();
     if (!nextQuery) return;
-    const sourceForQuery = suggestionSources[nextQuery] === activeSuggestionSource ? activeSuggestionSource : null;
+    const sourceForQuery = sourceOverride !== undefined
+      ? sourceOverride
+      : suggestionSources[nextQuery] === activeSuggestionSource ? activeSuggestionSource : null;
 
-    setQuery(nextQuery);
+    // 이전 질문이 끝나 있으면 대화 기록으로 넘기고 새 질문을 이어서 쌓는다.
+    if (submitted && !loading && submittedQuery && (answer || results.length > 0)) {
+      setHistory((turns) => [
+        ...turns.slice(-19),
+        { id: Date.now(), query: submittedQuery, answer, type: resultQueryType, aggregate: aggregateResult, excluded: excludedEventCount, results },
+      ]);
+    }
+
+    setQuery(""); // 대화처럼 다음 질문을 바로 입력할 수 있게 비운다
     setSubmittedQuery(nextQuery);
     setSubmitted(true);
     setSearchRunId((id) => id + 1);
@@ -1410,7 +1424,29 @@ export default function App() {
   const timeFilterActive = !(searchStartHour === 0 && searchEndHour === 24);
   const appliedFilterCount = (searchAllDates ? 0 : 1) + (selectedSearchVideoId ? 1 : 0) + (timeFilterActive ? 1 : 0);
 
+  function newConversation() {
+    setHistory([]);
+    setQuery("");
+    setSubmitted(false);
+    setAnswer("");
+    setClarification(null);
+    setClarificationDraft("");
+    setResults([]);
+    setActiveResult(null);
+    setActiveScene(null);
+    setActiveSuggestionSource(null);
+    setApiNotice("");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
   function applySuggestion(text: string) {
+    // 대화 중에는 추천 칩을 누르면 바로 이어서 질문한다.
+    if (submitted) {
+      const source = suggestionSources[text] ?? null;
+      setActiveSuggestionSource(source);
+      void runSearch(text, source);
+      return;
+    }
     setQuery(text);
     setActiveSuggestionSource(suggestionSources[text] ?? null);
     setSubmitted(false);
@@ -1531,7 +1567,7 @@ export default function App() {
   }
 
   return (
-    <div className="app-shell" data-theme={theme}>
+    <div className="app-shell" data-theme={theme} data-screen={screen}>
       {menuOpen && <div className="sidebar-backdrop" onClick={() => setMenuOpen(false)} />}
       <aside className={menuOpen ? "sidebar open" : "sidebar"}>
         <div className="brand">
@@ -1694,6 +1730,11 @@ export default function App() {
         <div className="content">
           {screen === "live" && (
             <section className="live-grid">
+              <header className="home2-pagehead">
+                <span className="home2-script">{petName === "코코" ? "Coco's moments" : "Latest moments"}</span>
+                <h1>최근 감지</h1>
+                <p>{petName}의 최근 녹화에서 분석된 행동을 확인하세요</p>
+              </header>
               <div className="stack">
                 <VideoPanel
                   label="최근 녹화"
@@ -1749,6 +1790,11 @@ export default function App() {
 
           {screen === "recordings" && (
             <section className="recording-page stack">
+              <header className="home2-pagehead">
+                <span className="home2-script">{petName === "코코" ? "Coco's archive" : "Archive"}</span>
+                <h1>녹화 영상</h1>
+                <p>{searchAllDates ? "" : ""}{selectedYear}년 {selectedMonth}월 {selectedDay}일</p>
+              </header>
               <DateFilter selectedYear={selectedYear} setSelectedYear={setSelectedYear} selectedMonth={selectedMonth} setSelectedMonth={setSelectedMonth} selectedDay={selectedDay} setSelectedDay={setSelectedDay} />
               <TimeChips value={timeFilter} onChange={setTimeFilter} />
               <BehaviorHighlights
@@ -1769,26 +1815,34 @@ export default function App() {
 
           {screen === "search" && (
             <section className="search-page">
-              <div className="search-hero">
+              <div className={submitted ? "search-hero compact" : "search-hero"}>
                 <div className="search-hero-texture" aria-hidden="true" />
                 <div className="search-hero-glow glow-a" aria-hidden="true" />
                 <div className="search-hero-glow glow-b" aria-hidden="true" />
                 <div className="search-hero-glow glow-c" aria-hidden="true" />
                 <PawMark className="search-hero-mascot" />
+                <img className="home2-mascot" src="/home2/mascot-esrgan.jpg" alt="꼬리를 흔들며 인사하는 KIDOGKIDOG 마스코트 로봇 강아지" />
+                <div className="home2-hero-fade" aria-hidden="true" />
+                <div className="home2-hello" aria-hidden="true">{petName === "코코" ? "hello, coco" : "hello"}</div>
                 <div className="search-hero-inner">
+                  {submitted && (
+                    <button type="button" className="home2-new-search" onClick={newConversation}>＋ 새 검색</button>
+                  )}
                   <div className="search-heading">
                     <Icon filled>auto_awesome</Icon>
                     <strong>AI 영상 검색</strong>
                   </div>
-                  <h2>{petName}의 하루 중 무엇이 궁금하세요?</h2>
+                  <h2>{petName}의 하루 중<br />무엇이 궁금하세요?</h2>
+                  <p className="home2-lead">"{petName}가 밥 먹는 장면"처럼 입력하면 AI가 하루 영상에서 관련 구간을 찾아드려요.</p>
                   <div className="search-bar-wrap">
                     <div className="search-bar-glow" aria-hidden="true" />
                     <form className="search-bar" onSubmit={submitSearch}>
                       <Icon>search</Icon>
-                      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="예: 강아지가 밥 먹는 장면 찾아줘" />
+                      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={submitted ? "이어서 물어보세요" : "예: 강아지가 밥 먹는 장면 찾아줘"} />
                       <button className={loading ? "loading" : ""} type="submit" disabled={loading}>
                         {loading && <span className="button-spinner" />}
-                        {loading ? "검색 중" : "검색"}
+                        <span className="search-submit-label">{loading ? "검색 중" : "검색"}</span>
+                        {!loading && <span className="search-submit-icon" aria-hidden="true"><Icon>search</Icon></span>}
                       </button>
                     </form>
                   </div>
@@ -1901,28 +1955,6 @@ export default function App() {
                       ))}
                     </div>
                   )}
-                  <div className="feature-matrix-grid">
-                    {[
-                      { icon: "search", title: "행동 검색", desc: "밥 먹기, 물 마시기 같은 행동 장면을 찾아줘요", example: "강아지가 밥 먹는 장면 찾아줘" },
-                      { icon: "arrow_right_alt", title: "순서 검색", desc: "어떤 장면 다음에 뭐가 나왔는지 순서대로 보여줘요", example: "수영장 장면 다음에는 뭐가 나와?" },
-                      { icon: "bar_chart", title: "횟수 검색", desc: "행동이 몇 번 감지됐는지 구간과 함께 알려줘요", example: "강아지가 몇 번 물을 마셨어?" },
-                    ].map((card) => (
-                      <button
-                        type="button"
-                        className="feature-matrix-card"
-                        key={card.title}
-                        onClick={() => applySuggestion(card.example)}
-                        title={`예: ${card.example}`}
-                      >
-                        <div className="feature-matrix-icon"><Icon>{card.icon}</Icon></div>
-                        <div>
-                          <strong>{card.title}</strong>
-                          <p>{card.desc}</p>
-                        </div>
-                      </button>
-                    ))}
-                  </div>
-
                   <button
                     type="button"
                     className="search-hero-scroll-cue"
@@ -1938,19 +1970,33 @@ export default function App() {
               <div className="search-page-inner">
                 <div ref={resultsRef} className="results-anchor" aria-hidden="true" />
                 {loading ? (
-                  <div className="search-loading-card">
-                    <span className="search-spinner" />
-                    <strong>AI가 영상을 검색하고 있어요</strong>
-                    <p>선택한 영상과 시간대에서 비슷한 장면을 찾는 중입니다.</p>
-                    {slowSearch && (
-                      <p className="slow-hint">서버가 쉬고 있다가 깨어나는 중이라 처음 한 번은 오래 걸릴 수 있어요. 잠시만 기다려 주세요.</p>
+                  <div className="search-results stack">
+                    {history.map((turn) => (
+                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult} />
+                    ))}
+                    {submittedQuery && (
+                      <div className="home2-userq" ref={turnRef}><span>{submittedQuery}</span></div>
                     )}
+                    <div className="search-loading-card">
+                      <span className="search-spinner" />
+                      <strong>AI가 영상을 검색하고 있어요</strong>
+                      <p>선택한 영상과 시간대에서 비슷한 장면을 찾는 중입니다.</p>
+                      {slowSearch && (
+                        <p className="slow-hint">서버가 쉬고 있다가 깨어나는 중이라 처음 한 번은 오래 걸릴 수 있어요. 잠시만 기다려 주세요.</p>
+                      )}
+                    </div>
                   </div>
                 ) : submitted ? (
                   <div className="search-results stack">
                     {apiNotice && <p className="notice">{apiNotice}</p>}
                     <div className={showInlinePlayer ? "results-split" : "results-flat"}>
                     <div className="results-main stack">
+                    {history.map((turn) => (
+                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult} />
+                    ))}
+                    {submittedQuery && (
+                      <div className="home2-userq" ref={turnRef}><span>{submittedQuery}</span></div>
+                    )}
                     {resultQueryType === "search" && <div className="answer-card">
                       <div className="brand-mark answer-mark"><PawMark /></div>
                       <div>
@@ -2086,25 +2132,69 @@ export default function App() {
                     </div>
                   </div>
                 ) : (
-                  <div className="empty-state">
-                    <Icon filled>auto_awesome</Icon>
-                    <strong>무엇이든 자연어로 물어보세요</strong>
-                    <p>"{petName}가 밥 먹는 장면"처럼 입력하면 AI가 하루 영상에서 관련 구간을 찾아드려요.</p>
-                  </div>
+                  <section className="home2-examples" aria-label="검색 예시">
+                    <div className="home2-examples-head">
+                      <span className="home2-pill">AI 영상 검색</span>
+                      <h2>말하듯 물어보면<br />그 장면을 찾아드려요</h2>
+                      <span className="home2-examples-sub">검색 결과 예시 · 카드를 누르면 질문으로 이어져요</span>
+                    </div>
+                    <div className="home2-examples-grid">
+                      {[
+                        { key: "action", label: "행동 검색", q: "사료 그릇에 접근한 장면이 있어?", a: "밥 먹는 장면을 영상 2개에서 찾았어요." },
+                        { key: "order", label: "순서 검색", q: "오늘 뭐했어?", a: "영상에서 확인된 행동을 시간순으로 정리했어요." },
+                        { key: "count", label: "횟수 검색", q: "밥 몇번 먹었어?", a: "음식을 먹는 장면이 11개 구간에서 확인됐어요." },
+                      ].map((card) => (
+                        <button type="button" className="home2-example lift" key={card.key} onClick={() => applySuggestion(card.q)} title={`질문하기: ${card.q}`}>
+                          <span className="home2-example-label">{card.label}</span>
+                          <span className="home2-bubble">{card.q}</span>
+                          <span className="home2-reply">
+                            <span className="home2-reply-avatar" aria-hidden="true"><img src="/home2/mascot.png" alt="" /></span>
+                            <span>{card.a}</span>
+                          </span>
+                          {card.key === "action" && (
+                            <span className="home2-shot">
+                              <span className="home2-shot-img"><img src="/home2/ex-action.jpg" alt="" /><span className="home2-shot-badge">▶ 00:39</span></span>
+                              <span className="home2-shot-cap">자동 급식기 앞의 반려동물 · 구간 00:11–01:07</span>
+                            </span>
+                          )}
+                          {card.key === "order" && (
+                            <span className="home2-steps">
+                              {[
+                                { img: "ex-order-a", t: "A · 장난감 인형 떨어뜨리기" },
+                                { img: "ex-order-b", t: "B · 8자 장난감 밀기" },
+                                { img: "ex-order-c", t: "C · 사람 곁에 있기" },
+                              ].map((step) => (
+                                <span className="home2-step" key={step.img}><img src={`/home2/${step.img}.jpg`} alt="" /><b>{step.t}</b></span>
+                              ))}
+                            </span>
+                          )}
+                          {card.key === "count" && (
+                            <span className="home2-count">
+                              <span className="home2-count-num"><i>11</i> 회</span>
+                              <span>감지된 행동 구간 기준<br />발생 목록에서 장면 확인</span>
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </section>
                 )}
 
+                <BehaviorHighlights
+                  items={highlightedBehaviors}
+                  petName={petName}
+                  onOpen={(recording) => openRecording(recording)}
+                />
+
                 <div className="home-rec" ref={recordingsRef}>
-                  <div className="home-rec-head">
-                    <h2>최근 녹화 영상</h2>
-                    <p>{searchAllDates ? "전체 날짜" : `${selectedYear}년 ${selectedMonth}월 ${selectedDay}일`} · 총 {filteredRecordings.length}개 클립 · 눌러서 바로 재생</p>
-                  </div>
-                  <BehaviorHighlights
-                    items={highlightedBehaviors}
-                    petName={petName}
-                    onOpen={(recording) => openRecording(recording)}
-                  />
-                  <div className="home-rec-filter">
-                    <TimeChips value={timeFilter} onChange={setTimeFilter} compact />
+                  <div className="home-rec-top">
+                    <div className="home-rec-head">
+                      <h2>최근 녹화 영상</h2>
+                      <p>{searchAllDates ? "전체 날짜" : `${selectedYear}년 ${selectedMonth}월 ${selectedDay}일`} · 총 {filteredRecordings.length}개 클립 · 눌러서 바로 재생</p>
+                    </div>
+                    <div className="home-rec-filter">
+                      <TimeChips value={timeFilter} onChange={setTimeFilter} compact />
+                    </div>
                   </div>
                   <div className="home-rec-grid">
                     {recentRecordings.map((clip) => (
@@ -2124,6 +2214,7 @@ export default function App() {
                 </div>
 
                 <div className="brand-callout-banner">
+                  <span className="home2-foot-avatar" aria-hidden="true"><img src="/home2/mascot.png" alt="" /></span>
                   <div className="brand-callout-content">
                     <span className="brand-callout-kicker">KIDOGKIDOG PET AI PLATFORM</span>
                     <h2>A Small Moment Makes a Big Memory</h2>
@@ -2134,6 +2225,7 @@ export default function App() {
                     <strong>KIDOGKIDOG</strong>
                     <span>Smart Pet Cam AI</span>
                   </div>
+                  <div className="home2-watermark" aria-hidden="true">KIDOGKIDOG</div>
                 </div>
               </div>
             </section>
@@ -2236,11 +2328,6 @@ export default function App() {
                   </div>
                 </div>
                 <aside className="side-panel">
-                  <div className="chunk-detail-card">
-                    <span>청크 정보</span>
-                    <strong>{activeRecording.note || activeRecording.id}</strong>
-                    {currentVideoRecordings.length > 1 && <p>이 영상은 1분 단위 구간으로 나뉘어 저장돼 있어요. 한 구간이 끝나면 다음 구간이 이어서 재생됩니다.</p>}
-                  </div>
                   <BehaviorEventPanel videoEvents={activeVideoEvents} chunkEvents={activeRecordingEvents} recording={activeRecording} recordings={recordingItems} />
                   <button className="primary-button" onClick={() => {
                     setQuery(`${activeRecording.videoId || "이 영상"} ${activeRecording.time} 근처 장면`);
@@ -2684,7 +2771,7 @@ function BehaviorHighlights({
   return (
     <section className="behavior-strip">
       <div className="behavior-strip-head">
-        <span><Icon filled>auto_awesome</Icon>주요 행동</span>
+        <span><Icon filled>auto_awesome</Icon><i className="home2-script">{petName === "코코" ? "Coco's little moments" : "Little moments"}</i><em className="home2-kicker-ko">주요 행동</em></span>
         <strong>눈에 띄는 순간 {items.length}개</strong>
       </div>
       {/* 다섯 장이면 첫 장을 크게 두어 빈칸 없이 채운다. */}
@@ -2735,25 +2822,6 @@ function groupMemberTimeLabel(event: BehaviorEvent, recordings: Recording[]) {
   return `영상 ${formatSeconds(offset + event.start_time)} ~ ${formatSeconds(offset + (event.end_time ?? event.start_time))}`;
 }
 
-function behaviorDetailItems(event: BehaviorEvent) {
-  const items = [];
-
-  if (event.action) items.push(`행동: ${event.action}`);
-  if (event.target_object) items.push(`대상: ${event.target_object}`);
-  if (event.duration !== undefined) items.push(`지속 시간: ${Number(event.duration).toFixed(1)}초`);
-  if (event.repeat_count) items.push(`반복 후보: ${event.repeat_count}회`);
-  if (event.confidence !== undefined) items.push(`신뢰도: ${Number(event.confidence).toFixed(2)}`);
-  if (event.interestingness !== undefined) items.push(`흥미도: ${Number(event.interestingness).toFixed(2)}`);
-
-  return items;
-}
-
-function behaviorEvidenceItems(event: BehaviorEvent) {
-  const evidence = event.evidence ?? [];
-  if (!Array.isArray(evidence)) return [];
-  return evidence.map((item) => String(item)).filter(Boolean).slice(0, 3);
-}
-
 function BehaviorEventPanel({
   videoEvents,
   chunkEvents,
@@ -2779,8 +2847,6 @@ function BehaviorEventPanel({
           {summaryGroups.slice(0, 5).map((group) => {
             const event = group.representative;
             const grouped = group.members.length > 1;
-            const details = behaviorDetailItems(event);
-            const evidenceItems = behaviorEvidenceItems(event);
 
             return (
             <div className="chunk-event-row" key={`${event.id}-${recording.id}`}>
@@ -2790,14 +2856,6 @@ function BehaviorEventPanel({
                 </span>
                 <strong>{behaviorTitle(event)}</strong>
                 <p>{event.summary || "행동 변화가 감지됐어요."}</p>
-                {details.length > 0 && <small>{details.join(" · ")}</small>}
-                {evidenceItems.length > 0 && (
-                  <ul>
-                    {evidenceItems.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                )}
                 {grouped && (
                   <details className="chunk-event-group">
                     <summary>묶인 기록 {group.members.length}건 보기</summary>
@@ -2811,16 +2869,12 @@ function BehaviorEventPanel({
                   </details>
                 )}
               </div>
-              <span>{scoreBehavior(event)}%</span>
             </div>
             );
           })}
         </div>
       ) : (
         <p className="chunk-event-empty">이 영상에는 아직 주요 행동 메타데이터가 없습니다.</p>
-      )}
-      {chunkEvents.length > 0 && videoEvents.length !== chunkEvents.length && (
-        <p className="chunk-event-empty">현재 청크와 직접 겹치는 행동 후보는 {chunkEvents.length}개입니다.</p>
       )}
     </div>
   );
@@ -2948,6 +3002,50 @@ function ChunkTimeline({ chunks, activeId, onSelect }: { chunks: Recording[]; ac
         ))}
       </div>
       <span>{activeIndex + 1} / {chunks.length} 구간 · 끝나면 다음 구간으로 이어서 재생돼요</span>
+    </div>
+  );
+}
+
+type PastTurnData = {
+  id: number;
+  query: string;
+  answer: string;
+  type: "sequence" | "search" | "aggregate";
+  aggregate: AggregateResult | null;
+  excluded: number;
+  results: SearchResult[];
+};
+
+/** 대화에서 이미 지나간 질문과 그 결과. 카드를 누르면 오른쪽 플레이어가 그 장면으로 바뀐다. */
+function PastTurn({ turn, activeId, onOpen }: { turn: PastTurnData; activeId?: string; onOpen: (result: SearchResult) => void }) {
+  return (
+    <div className="home2-turn past">
+      <div className="home2-userq"><span>{turn.query}</span></div>
+      {turn.type === "search" && (
+        <div className="answer-card">
+          <div className="brand-mark answer-mark"><PawMark /></div>
+          <div>
+            <span>검색 답변</span>
+            <p>{turn.answer}</p>
+          </div>
+        </div>
+      )}
+      {turn.type === "aggregate" && turn.aggregate ? (
+        <AggregatePanel aggregate={turn.aggregate} answer={turn.answer} question={turn.query} results={turn.results} activeId={activeId} onOpen={onOpen} />
+      ) : turn.type === "sequence" ? (
+        <SequencePanel answer={turn.answer} question={turn.query} results={turn.results} activeId={activeId} excludedCount={turn.excluded} onOpen={onOpen} />
+      ) : (
+        turn.results.length > 0 && (
+          <>
+            <div className="result-header"><strong>관련 영상 {turn.results.length}개</strong></div>
+            <div className="result-grid">
+              {turn.results.map((result) => (
+                <ResultCard key={result.id} result={result} active={result.id === activeId} onOpen={() => onOpen(result)} />
+              ))}
+            </div>
+          </>
+        )
+      )}
     </div>
   );
 }
