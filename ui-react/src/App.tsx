@@ -2304,11 +2304,6 @@ export default function App() {
                   </div>
                 </div>
                 <aside className="side-panel">
-                  <div className="chunk-detail-card">
-                    <span>청크 정보</span>
-                    <strong>{activeRecording.note || activeRecording.id}</strong>
-                    {currentVideoRecordings.length > 1 && <p>이 영상은 1분 단위 구간으로 나뉘어 저장돼 있어요. 한 구간이 끝나면 다음 구간이 이어서 재생됩니다.</p>}
-                  </div>
                   <BehaviorEventPanel videoEvents={activeVideoEvents} chunkEvents={activeRecordingEvents} recording={activeRecording} />
                   <button className="primary-button" onClick={() => {
                     setQuery(`${activeRecording.videoId || "이 영상"} ${activeRecording.time} 근처 장면`);
@@ -2787,25 +2782,6 @@ function BehaviorHighlights({
   );
 }
 
-function behaviorDetailItems(event: BehaviorEvent) {
-  const items = [];
-
-  if (event.action) items.push(`행동: ${event.action}`);
-  if (event.target_object) items.push(`대상: ${event.target_object}`);
-  if (event.duration !== undefined) items.push(`지속 시간: ${Number(event.duration).toFixed(1)}초`);
-  if (event.repeat_count) items.push(`반복 후보: ${event.repeat_count}회`);
-  if (event.confidence !== undefined) items.push(`신뢰도: ${Number(event.confidence).toFixed(2)}`);
-  if (event.interestingness !== undefined) items.push(`흥미도: ${Number(event.interestingness).toFixed(2)}`);
-
-  return items;
-}
-
-function behaviorEvidenceItems(event: BehaviorEvent) {
-  const evidence = event.evidence ?? [];
-  if (!Array.isArray(evidence)) return [];
-  return evidence.map((item) => String(item)).filter(Boolean).slice(0, 3);
-}
-
 function BehaviorEventPanel({
   videoEvents,
   chunkEvents,
@@ -2825,35 +2801,18 @@ function BehaviorEventPanel({
       </div>
       {summaryEvents.length > 0 ? (
         <div className="chunk-event-list">
-          {summaryEvents.slice(0, 5).map((event) => {
-            const details = behaviorDetailItems(event);
-            const evidenceItems = behaviorEvidenceItems(event);
-
-            return (
+          {summaryEvents.slice(0, 5).map((event) => (
             <div className="chunk-event-row" key={`${event.id}-${recording.id}`}>
               <div>
                 <span className="chunk-event-time">{behaviorVideoTimeLabel(event)}</span>
                 <strong>{behaviorTitle(event)}</strong>
                 <p>{event.summary || "행동 변화가 감지됐어요."}</p>
-                {details.length > 0 && <small>{details.join(" · ")}</small>}
-                {evidenceItems.length > 0 && (
-                  <ul>
-                    {evidenceItems.map((item) => (
-                      <li key={item}>{item}</li>
-                    ))}
-                  </ul>
-                )}
               </div>
-              <span>{scoreBehavior(event)}%</span>
             </div>
-            );
-          })}
+          ))}
         </div>
       ) : (
         <p className="chunk-event-empty">이 영상에는 아직 주요 행동 메타데이터가 없습니다.</p>
-      )}
-      {chunkEvents.length > 0 && videoEvents.length !== chunkEvents.length && (
-        <p className="chunk-event-empty">현재 청크와 직접 겹치는 행동 후보는 {chunkEvents.length}개입니다.</p>
       )}
     </div>
   );
