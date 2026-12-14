@@ -18,7 +18,7 @@ def frames(times, video_id="clip"):
 
 
 RAW = {
-    "start_time": 2.0, "end_time": 6.0, "subject_type": "pet", "action": "강아지가 소파 쪽으로 걸어옴",
+    "start_time": 2.0, "end_time": 6.0, "subject": "강아지", "subject_type": "pet", "action": "강아지가 소파 쪽으로 걸어옴",
     "summary": "강아지가 왼쪽에서 소파 쪽으로 걸어와요", "appearance": "갈색 강아지", "count": 1,
     "location": "화면 왼쪽", "direction": "오른쪽", "objects": ["소파"], "evidence_description": "왼쪽에서 걸어 들어옴",
     "confidence": 0.9, "interestingness": 0.8, "action_type": "walk", "continues_previous": False,
@@ -42,9 +42,9 @@ class MappingTests(unittest.TestCase):
         events = vee._to_pipeline_events([RAW], frames(range(0, 10)), "clip")
         self.assertEqual(len(events), 1)
         event = events[0]
-        self.assertEqual(event["subject"], "반려동물")
-        self.assertTrue(event["action"].startswith("반려동물"))
-        self.assertTrue(event["summary"].startswith("반려동물"))
+        self.assertEqual(event["subject"], "강아지")
+        self.assertTrue(event["action"].startswith("강아지"))
+        self.assertTrue(event["summary"].startswith("강아지"))
         self.assertEqual((event["start_time"], event["end_time"]), (2.0, 6.0))
         self.assertEqual(event["evidence"][0], "2.00초: 왼쪽에서 걸어 들어옴")
         self.assertIn("외형 갈색 강아지", event["evidence"][1])
@@ -131,6 +131,50 @@ class CallTests(unittest.TestCase):
         self.assertEqual(post.call_count, vee.MAX_ATTEMPTS)
 
 
+class UnusableResponseTests(unittest.TestCase):
+    def _response(self, payload):
+        response = MagicMock(status_code=200)
+        response.json.return_value = payload
+        return response
+
+    def _payload(self, text, finish="STOP"):
+        return {"candidates": [{"content": {"parts": [{"text": text}]}, "finishReason": finish}],
+                "usageMetadata": {"candidatesTokenCount": 7, "thoughtsTokenCount": 3}}
+
+    def _call(self, responses):
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {"GEMINI_API_KEY": "k"}):
+            path = Path(d) / "c.mp4"
+            path.write_bytes(b"xx")
+            with patch.object(vee.httpx, "post", side_effect=[self._response(r) for r in responses]) as post, \
+                 patch.object(vee.time, "sleep"), patch("builtins.print") as log:
+                result = vee._call_gemini_video(str(path))
+        return result, post.call_count, " ".join(str(call.args[0]) for call in log.call_args_list)
+
+    def test_broken_json_is_logged_and_retried(self):
+        result, calls, log = self._call([self._payload('[{"action": "비공개 설명', "MAX_TOKENS"), self._payload("[]")])
+
+        self.assertEqual((result, calls), ("[]", 2))
+        self.assertIn("JSON 오류", log)
+        self.assertIn("finishReason=MAX_TOKENS", log)
+        self.assertIn("추론 토큰=3", log)
+        self.assertNotIn("비공개 설명", log)
+
+    def test_empty_response_is_retried_then_given_up(self):
+        blocked = {"promptFeedback": {"blockReason": "OTHER"}}
+        result, calls, log = self._call([blocked, blocked])
+
+        self.assertIsNone(result)
+        self.assertEqual(calls, vee.MAX_ATTEMPTS)
+        self.assertIn("본문 없음", log)
+        self.assertIn("blockReason=OTHER", log)
+
+    def test_json_without_an_event_list_is_retried(self):
+        result, calls, log = self._call([self._payload('{"note": 1}'), self._payload('{"events": []}')])
+
+        self.assertEqual((result, calls), ('{"events": []}', 2))
+        self.assertIn("이벤트 목록 아님", log)
+
+
 class DispatchTests(unittest.TestCase):
     FRAMES_RESULT = [{"action": "frames"}]
 
@@ -191,6 +235,30 @@ class DispatchTests(unittest.TestCase):
             files = list(Path(d).glob("*.json"))
             self.assertEqual(len(files), 1)
             self.assertEqual(json.loads(files[0].read_text())["events"], [{"action": "a"}])
+
+class DeadlineTests(unittest.TestCase):
+    def test_returns_none_when_total_time_exceeded(self):
+        def slow(_path):
+            vee.time.sleep(1.0)
+            return "[]"
+        with patch.dict(os.environ, {"VIDEO_EVENT_DEADLINE_SECONDS": "0.05"}), \
+             patch.object(vee, "_call_gemini_video_unbounded", side_effect=slow):
+            started = vee.time.monotonic()
+            self.assertIsNone(vee._call_gemini_video("c.mp4"))
+            self.assertLess(vee.time.monotonic() - started, 0.8)
+
+    def test_returns_text_within_deadline(self):
+        with patch.object(vee, "_call_gemini_video_unbounded", return_value="[]"):
+            self.assertEqual(vee._call_gemini_video("c.mp4"), "[]")
+
+    def test_exception_inside_call_becomes_none(self):
+        with patch.object(vee, "_call_gemini_video_unbounded", side_effect=RuntimeError("boom")):
+            self.assertIsNone(vee._call_gemini_video("c.mp4"))
+
+    def test_invalid_deadline_falls_back_to_default(self):
+        for bad in ("abc", "0", "-1"):
+            with patch.dict(os.environ, {"VIDEO_EVENT_DEADLINE_SECONDS": bad}):
+                self.assertEqual(vee._deadline_seconds(), vee.TOTAL_DEADLINE_SECONDS)
 
 
 if __name__ == "__main__":

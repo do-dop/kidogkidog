@@ -13,7 +13,9 @@ from pipeline.search.aggregate_query import count_episodes
 from pipeline.search.event_text_search import event_as_search_result
 from pipeline.search.video_time import format_frame_time, frame_video_seconds
 from pipeline.storage.capture_time import trusted_capture_time
+from pipeline.search.search_policy import contradicts_action, diverse_video_candidates
 from pipeline.search.color_grounding import asks_about_color, asks_about_colored_action, without_color_words
+from pipeline.search.species_verification import confirmed_cat_frame_ids
 
 
 _UNCERTAIN = re.compile(r"않|못|없|싶|추정|하려|려고")
@@ -42,13 +44,18 @@ def _source_chunk(event):
 
 def _supports_explicit_constraints(query, event):
     """Reject contradictions the model might overlook in species or direction."""
+    if contradicts_action(query, event):
+        return False
     description = " ".join(str(event.get(key) or "") for key in ("subject", "action", "summary"))
     labels = set()
     for frame in event.get("source_frames") or []:
         raw = frame.get("object_labels") or []
         labels.update(str(item).lower() for item in (raw if isinstance(raw, list) else str(raw).split(",")))
     for korean, label, opposite in (("고양이", "cat", "강아지"), ("강아지", "dog", "고양이")):
-        if korean in query and (opposite in description or (labels and label not in labels)):
+        # A description that names the asked animal outweighs the detector, and
+        # may also mention the other one ("고양이가 강아지 옆에서 ...").
+        if korean in query and korean not in description and (
+                opposite in description or (labels and label not in labels)):
             return False
     for direction in ("안으로", "밖으로"):
         if direction not in query:
@@ -60,6 +67,35 @@ def _supports_explicit_constraints(query, event):
         if place and place.group(1) not in description:
             return False
     return True
+
+
+def _cat_labelled_frame_ids(event):
+    ids = []
+    for frame in event.get("source_frames") or []:
+        raw = frame.get("object_labels") or []
+        labels = {str(item).strip().lower() for item in (raw if isinstance(raw, list) else str(raw).split(","))}
+        if "cat" in labels and frame.get("frame_id"):
+            ids.append(str(frame["frame_id"]))
+    return ids
+
+
+def _drop_unconfirmed_cats(query, events):
+    """For a cat question, require the record to name a cat or a frame to look like one.
+
+    The detector often labels puppies as cats, and many event descriptions only
+    say "pet", so the label alone cannot prove the species.
+    """
+    if "고양이" not in query or "강아지" in query:
+        return events
+    named = [
+        "고양이" in " ".join(str(event.get(key) or "") for key in ("subject", "action", "summary"))
+        for event in events
+    ]
+    frame_ids = [frame_id for event, is_named in zip(events, named) if not is_named
+                 for frame_id in _cat_labelled_frame_ids(event)]
+    confirmed = (confirmed_cat_frame_ids(frame_ids) or set()) if frame_ids else set()
+    return [event for event, is_named in zip(events, named)
+            if is_named or confirmed.intersection(_cat_labelled_frame_ids(event))]
 
 
 def _event_in_datetime(event, recording_date, time_range):
@@ -141,7 +177,9 @@ def _select_matching_events(query, events):
         "행동의 대상과 방향을 구분하세요(예: 들어가기/나오기, 젖 먹기/사료 먹기). "
         "동물의 존재만으로 행동을 입증하지 마세요. 추정·부정·의도 표현은 확정 근거가 아닙니다. "
         "서로 다른 행동·대상·방향은 related_rows에도 넣지 마세요. 반복된 같은 행동은 해당 row를 모두 고르세요. "
-        "질문이 단순 객체 존재/일반 이동이거나 핵심 행동 일치가 없으면 두 배열을 모두 비우세요. "
+        "단순 객체 존재만으로 이동을 입증하지 마세요. 특정 대상 쪽으로 다가가기처럼 이동의 대상과 "
+        "방향을 물었고 이벤트가 그 행동을 기록했다면 유효한 일치입니다. 대상 없는 일반 이동이나 "
+        "핵심 행동 일치가 없으면 두 배열을 모두 비우세요. "
         "오직 JSON {\"rows\":[정수,...],\"related_rows\":[정수,...]} 형식으로 답하세요.\n"
         f"질문: {query}\n이벤트: {json.dumps(rows, ensure_ascii=False)}"
     )
@@ -199,11 +237,21 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
     from pipeline.search.action_event_index import semantic_event_candidates
     ranked = semantic_event_candidates(action_query, candidates, video_id=video_id)
     if ranked is not None:
-        candidates = ranked
+        if video_id:
+            candidates = ranked
+        else:
+            # Semantic top-N can be filled by one long video. Reserve a text-
+            # ranked lead from other videos before the final meaning check.
+            from pipeline.search.event_text_search import rank_events_by_text
+            ranked_ids = {event.get("id") for event in ranked}
+            remaining = [event for event in rank_events_by_text(action_query, candidates)
+                         if event.get("id") not in ranked_ids]
+            candidates = diverse_video_candidates(ranked + remaining, 120)
     elif len(candidates) > 120:
         # Existing recordings without a complete index keep the prior path.
         from pipeline.search.event_text_search import rank_events_by_text
-        candidates = rank_events_by_text(action_query, candidates)[:120]
+        ranked = rank_events_by_text(action_query, candidates)
+        candidates = ranked[:120] if video_id else diverse_video_candidates(ranked, 120)
     try:
         selection = _select_matching_events(action_query, candidates)
     except Exception as exc:
@@ -214,10 +262,11 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
     # Older callers and tests may still provide a plain list of exact matches.
     exact = selection.get("exact", []) if isinstance(selection, dict) else selection
     related = selection.get("related", []) if isinstance(selection, dict) else []
-    matched = [event for event in exact if _supports_explicit_constraints(query, event)]
+    matched = _drop_unconfirmed_cats(query, [event for event in exact if _supports_explicit_constraints(query, event)])
     uncertain = not matched
     if uncertain:
-        matched = [event for event in related if _supports_explicit_constraints(query, event)]
+        matched = _drop_unconfirmed_cats(
+            query, [event for event in related if _supports_explicit_constraints(query, event)])
     if matched and context_query:
         context_ranked = semantic_event_candidates(context_query, context_candidates, video_id=video_id)
         if not context_ranked:
@@ -235,7 +284,7 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
         return {
             "query": query,
             "video_id": video_id,
-            "answer": "질문한 행동은 저장된 행동 기록에서 확인하지 못했어요. 원본 영상을 확인해 주세요.",
+            "answer": "저장된 행동 기록에서 해당 장면을 확인하지 못했어요. 원본 영상을 확인해 주세요.",
             "results": [],
             "evidence_items": [],
             "behavior_events": [],
@@ -243,8 +292,11 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
             "match_level": "unverified_action",
         }
 
-    if video_id:
-        matched.sort(key=lambda event: (
+    semantic_order = {id(event): index for index, event in enumerate(matched)}
+    # Merge in chronological order even when the global candidates were ranked
+    # by relevance. Otherwise a later episode can swallow an earlier one.
+    matched.sort(key=lambda event: (
+            str(event.get("video_id") or ""), _source_chunk(event),
             frame_video_seconds((event.get("source_frames") or [{}])[0], event.get("start_time") or 0) or 0,
             float(event.get("end_time") or 0),
         ))
@@ -262,9 +314,21 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
         else:
             episodes.append({"chunk": chunk, "start": start, "end": end, "events": [event]})
 
+    if not video_id:
+        episodes.sort(key=lambda episode: min(semantic_order[id(event)] for event in episode["events"]))
+        selected_videos = set()
+        for episode in episodes:
+            candidate_video = episode["events"][0].get("video_id")
+            if candidate_video not in selected_videos and len(selected_videos) < max(1, top_k):
+                selected_videos.add(candidate_video)
+        episodes = [episode for episode in episodes if episode["events"][0].get("video_id") in selected_videos]
+
     results = []
+    scenes_per_video = {}
     for episode in episodes:
         event = episode["events"][0]
+        if not video_id and scenes_per_video.get(event.get("video_id"), 0) >= max(1, top_k):
+            continue
         result = event_as_search_result(event, float(event.get("confidence") or 0.5))
         if not result or not result.get("s3_key"):
             continue
@@ -277,7 +341,8 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
         result["playback_end"] = episode["end"] + 1
         result["match_level"] = "related_event" if uncertain else "behavior_event"
         results.append(result)
-        if len(results) >= max(1, top_k):
+        scenes_per_video[event.get("video_id")] = scenes_per_video.get(event.get("video_id"), 0) + 1
+        if video_id and len(results) >= max(1, top_k):
             break
     if not results:
         return None

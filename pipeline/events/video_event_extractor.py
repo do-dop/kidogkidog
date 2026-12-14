@@ -15,6 +15,7 @@ import base64
 import json
 import os
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,9 @@ RETRY_DELAY_SECONDS = 5.0
 # base64로 부풀기 때문에 요청 한도(20MB)보다 작게 잡는다. 이보다 크면 Files API로 올린다.
 INLINE_MAX_BYTES = 12 * 1024 * 1024
 FILE_ACTIVE_WAIT_SECONDS = 60.0
+# 업로드·생성·재시도를 모두 합친 호출 전체의 시간 상한. 요청 단위 타임아웃만으로는 응답이 멈추면 청크 하나가 수십 분 걸릴 수 있다
+# (로컬 측정에서 호출 한 번이 1,193초 걸린 적이 있다). 넘기면 None을 돌려 프레임 방식으로 대체되게 한다.
+TOTAL_DEADLINE_SECONDS = 300.0
 # 이벤트 구간 안에 색인 프레임이 없을 때, 이 거리 안의 가장 가까운 프레임까지 구간을 넓혀 근거 프레임을 잡는다.
 EVIDENCE_SNAP_SECONDS = 2.0
 
@@ -52,14 +56,14 @@ _PROMPT = """이 영상은 고정 카메라로 찍은 반려동물/가정 영상
 - 종료 화면, 자막, 광고만 보이는 구간은 이벤트가 아니다.
 - 소파·의자·문 같은 가구나 물건이 움직이거나 넘어지는 등 장면 자체가 바뀌면 반려동물 행동과 별도의 이벤트로 쓰고 subject_type을 "scene", target_object를 그 물건으로 쓴다. 그 외에는 subject_type을 "pet"으로 쓴다.
 - start_time, end_time은 초 단위 소수 첫째 자리이고 start_time < end_time 이다.
-- action과 summary에서는 강아지·고양이 같은 특정 동물명을 쓰지 않고 "반려동물"이라고 쓴다. 다른 개체는 "다른 반려동물"로 구분한다.
+- subject에는 영상에서 확실히 구분되는 동물 이름(강아지, 고양이, 토끼, 햄스터, 거북이, 앵무새)을 적고, action과 summary에도 같은 이름을 쓴다. 종류가 확실하지 않으면 "반려동물"이라고 쓰며 짐작하지 않는다. 새끼는 "새끼 강아지"처럼, 다른 개체는 "다른 강아지"처럼 구분한다.
 - action은 행동을 한 문장으로 쓴다.
 - summary는 보호자에게 말해 주듯 해요체 한두 문장으로 쓴다. 위치, 이동 방향, 함께 있는 개체나 물건처럼 영상에서 보이는 구체적인 내용을 넣는다. 확실하지 않은 것은 "~로 보여요"로 쓴다.
 - 확인할 행동이 없으면 빈 배열을 반환한다.
 
 JSON 배열만 출력한다. markdown 코드블록을 쓰지 마라. 각 원소의 필드:
-start_time, end_time, subject_type("pet" 또는 "scene"), target_object(scene일 때만), action, summary,
-appearance(보이는 개체의 털색·크기 등 외형. 종 이름은 여기에만 쓸 수 있다), count(화면에 보이는 개체 수, 정수),
+start_time, end_time, subject, subject_type("pet" 또는 "scene"), target_object(scene일 때만), action, summary,
+appearance(보이는 개체의 털색·크기 등 외형), count(화면에 보이는 개체 수, 정수),
 location(화면 안 위치나 장소), direction(이동 방향. 이동이 없으면 빈 문자열), objects(상호작용한 물건 목록),
 evidence_description(화면에서 본 근거), confidence(0~1), interestingness(0~1, 보호자에게 유용할수록 높게),
 action_type(eat, drink, walk, run, jump, swim, sniff, look, rest, play, groom, hide, interact_person, leave_frame, other 중 하나),
@@ -136,6 +140,25 @@ def _delete_file(name: str) -> None:
         pass
 
 
+def _describe_unusable(payload: dict, text: str) -> str:
+    """해석하지 못한 응답의 원인 정보. 영상 내용이 담길 수 있는 응답 본문은 남기지 않는다."""
+    candidate = (payload.get("candidates") or [{}])[0]
+    usage = payload.get("usageMetadata") or {}
+    if not text:
+        reason = "본문 없음"
+    else:
+        try:
+            json.loads(_strip_code_fence(text))
+            reason = "이벤트 목록 아님"
+        except ValueError as exc:
+            reason = f"JSON 오류: {exc}"
+    return (
+        f"{reason}, finishReason={candidate.get('finishReason')}, "
+        f"blockReason={(payload.get('promptFeedback') or {}).get('blockReason')}, 글자 수={len(text)}, "
+        f"출력 토큰={usage.get('candidatesTokenCount')}, 추론 토큰={usage.get('thoughtsTokenCount')}"
+    )
+
+
 def _generate(video_part: dict[str, Any]) -> str | None:
     body = {
         "contents": [{"role": "user", "parts": [video_part, {"text": _PROMPT}]}],
@@ -146,12 +169,18 @@ def _generate(video_part: dict[str, Any]) -> str | None:
         try:
             response = httpx.post(url, json=body, headers=_headers(), timeout=REQUEST_TIMEOUT_SECONDS)
             if response.status_code == 200:
-                candidates = response.json().get("candidates") or []
+                payload = response.json()
+                candidates = payload.get("candidates") or []
                 parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
-                return "".join(part.get("text", "") for part in parts).strip() or None
-            print(f"영상 이벤트 추출 호출 실패: HTTP {response.status_code}", flush=True)
-            if response.status_code not in (429, 500, 502, 503, 504):
-                return None
+                text = "".join(part.get("text", "") for part in parts).strip()
+                if text and parse_events(text) is not None:
+                    return text
+                # HTTP는 성공했지만 쓸 수 없는 응답이다. 원인을 남기고 한 번 더 시도한 뒤 대체 방식에 맡긴다.
+                print(f"영상 이벤트 응답 해석 실패: {_describe_unusable(payload, text)}", flush=True)
+            else:
+                print(f"영상 이벤트 추출 호출 실패: HTTP {response.status_code}", flush=True)
+                if response.status_code not in (429, 500, 502, 503, 504):
+                    return None
         except (httpx.HTTPError, ValueError) as exc:
             print(f"영상 이벤트 추출 호출 실패: {type(exc).__name__}", flush=True)
         if attempt + 1 < MAX_ATTEMPTS:
@@ -159,7 +188,37 @@ def _generate(video_part: dict[str, Any]) -> str | None:
     return None
 
 
+def _deadline_seconds() -> float:
+    try:
+        value = float(os.getenv("VIDEO_EVENT_DEADLINE_SECONDS", str(TOTAL_DEADLINE_SECONDS)))
+    except ValueError:
+        return TOTAL_DEADLINE_SECONDS
+    return value if value > 0 else TOTAL_DEADLINE_SECONDS
+
+
 def _call_gemini_video(video_path: str) -> str | None:
+    """호출 전체에 시간 상한을 둔다. 넘기면 None. 남은 작업은 백그라운드에서 끝나며 올린 파일은 거기서 삭제된다."""
+    outcome: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            outcome["text"] = _call_gemini_video_unbounded(video_path)
+        except Exception as exc:  # 이 단계가 청크 처리를 막으면 안 된다
+            outcome["error"] = type(exc).__name__
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    thread.join(_deadline_seconds())
+    if thread.is_alive():
+        print(f"영상 이벤트 추출 시간 초과({_deadline_seconds():.0f}초)", flush=True)
+        return None
+    if "error" in outcome:
+        print(f"영상 이벤트 추출 실패: {outcome['error']}", flush=True)
+        return None
+    return outcome.get("text")
+
+
+def _call_gemini_video_unbounded(video_path: str) -> str | None:
     path = Path(video_path)
     if not path.exists() or not is_available():
         return None
@@ -187,11 +246,14 @@ def _call_gemini_video(video_path: str) -> str | None:
             _delete_file(uploaded["name"])
 
 
+def _strip_code_fence(text: str) -> str:
+    return re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
+
+
 def parse_events(text: str) -> list[dict] | None:
     """모델 응답에서 이벤트 목록을 꺼낸다. 형식이 틀리면 None."""
-    cleaned = re.sub(r"^```(?:json)?|```$", "", text.strip(), flags=re.MULTILINE).strip()
     try:
-        parsed = json.loads(cleaned)
+        parsed = json.loads(_strip_code_fence(text))
     except ValueError:
         return None
     if isinstance(parsed, dict):
