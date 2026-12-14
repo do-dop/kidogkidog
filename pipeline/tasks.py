@@ -1,6 +1,7 @@
 from celery import Celery
 from celery.signals import worker_ready
 from pipeline.video.frame_extractor import extract_frames
+from pipeline.video.frame_dedup import drop_unchanged_idle_frames
 from pipeline.storage.gcs_uploader import download_video, upload_frame
 from pipeline.storage.vector_store import index_frame, verify_indexed_frame_ids
 from pipeline.models.yolo_detector import detect_objects
@@ -181,6 +182,12 @@ def process_chunk(chunk_path, submitted_at=None, uploaded_at=None):
                 frame_prefix=Path(local_path).stem,
             )
         print(f"프레임 {len(frames)}개 추출 완료")
+
+        # 직전에 남긴 프레임과 거의 같은 움직임 없음 프레임은 임베딩·업로드 전에 버린다.
+        with measure_stage("frame_dedup"):
+            frames, dropped_frame_count = drop_unchanged_idle_frames(frames)
+        if dropped_frame_count:
+            print(f"변화 없는 프레임 {dropped_frame_count}개 건너뜀 (남은 프레임 {len(frames)}개)")
 
         # 3. 프레임을 먼저 GCS에 모두 업로드
         uploaded_frames = []
