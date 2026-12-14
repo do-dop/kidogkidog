@@ -1649,7 +1649,7 @@
   z-index: 60;
   left: 50%;
   bottom: 20px;
-  width: min(880px, calc(100vw - 32px));
+  width: min(1200px, calc(100vw - 48px)); /* 결과 영역과 같은 폭, 화면 중앙 */
   margin: 0;
   transform: translateX(-50%);
 }
