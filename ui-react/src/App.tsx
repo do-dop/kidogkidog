@@ -596,6 +596,7 @@ function searchPlaybackSegments(result: SearchResult, items: Recording[]): Playb
 const MATCH_LABELS: Record<string, string> = {
   behavior_event: "행동 기록",
   related_event: "관련 기록",
+  interpretive_context: "참고 장면",
   verified_video: "영상 확인",
   verified_start_state: "영상 확인",
 };
@@ -2061,7 +2062,7 @@ export default function App() {
                           <>
                             <div className="result-header">
                               <strong>관련 영상 {visibleResults.length}개</strong>
-                              <span>{visibleResults.some((result) => result.matchLevel === "related_event" || result.matchLevel === "related") ? "비슷한 장면 · 세부 조건 미확인" : visibleResults.some((result) => result.matchLevel === "object_label") ? "객체 감지 장면" : visibleResults.every((result) => MATCH_LABELS[result.matchLevel ?? ""]) ? "일치 장면" : "유사도 순"}</span>
+                              <span>{visibleResults.some((result) => result.matchLevel === "interpretive_context") ? "답변의 근거가 된 장면" : visibleResults.some((result) => result.matchLevel === "related_event" || result.matchLevel === "related") ? "비슷한 장면 · 세부 조건 미확인" : visibleResults.some((result) => result.matchLevel === "object_label") ? "객체 감지 장면" : visibleResults.every((result) => MATCH_LABELS[result.matchLevel ?? ""]) ? "일치 장면" : "유사도 순"}</span>
                             </div>
                             <div className="result-grid">
                               {visibleResults.map((result) => (
