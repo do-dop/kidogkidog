@@ -25,6 +25,9 @@ def interpretive_question_kind(query: str) -> str | None:
 
 def _description(event: dict[str, Any]) -> str:
     raw = str(event.get("action") or event.get("summary") or "").strip()
+    if re.search(r"있는 구간으로 감지|감지됨", raw):
+        summary = str(event.get("summary") or "").strip()
+        raw = summary if summary and not re.search(r"있는 구간으로 감지|감지됨", summary) else ""
     raw = re.sub(r"^(?:반려동물|강아지|고양이)(?:이|가|은|는)\s*", "", raw)
     raw = re.sub(r"것으로 보임\.?$", "모습", raw)
     raw = re.sub(r"(하고|하는) 모습이 관찰됨\.?$", r"\1 모습", raw)
@@ -103,6 +106,7 @@ def build_interpretive_answer(kind: str, events: list[dict[str, Any]]) -> str:
         target = ""
     moving_text = " ".join(str((moving_event or {}).get(key) or "") for key in ("action", "summary", "target_object"))
     food_movement = bool(re.search(r"사료|먹이|음식|밥|간식|급식", moving_text))
+    obstacle = bool(re.search(r"장애물.{0,12}넘", evidence))
 
     if kind == "hunger":
         if food:
@@ -132,14 +136,21 @@ def build_interpretive_answer(kind: str, events: list[dict[str, Any]]) -> str:
     elif kind == "intent":
         if target and moving and food_movement and re.search(r"사료|먹이|음식|밥|간식|급식", target):
             assessment = f"{target}에 다가가 먹이를 먹으려는 움직임으로 예상돼요."
+        elif drinking:
+            assessment = "물을 마시려는 움직임으로 예상돼요."
+        elif obstacle:
+            assessment = "장애물을 넘어가려는 움직임으로 예상돼요."
         elif target and moving:
             assessment = f"{target} 쪽으로 관심을 보이며 움직인 것으로 예상돼요."
         else:
             assessment = "영상에서 보이는 행동을 이어가려는 움직임으로 예상돼요."
     else:
-        assessment = (
-            f"{target}에 관심을 두고 그쪽으로 움직인 것으로 예상돼요."
-            if target and moving else
-            "영상에서 보이는 행동과 연결된 움직임으로 예상돼요."
-        )
+        if drinking:
+            assessment = "물을 마시기 위한 움직임으로 예상돼요."
+        elif obstacle:
+            assessment = "장애물을 넘으려는 시도에서 움직임이 이어진 것으로 예상돼요."
+        elif target and moving:
+            assessment = f"{target}에 관심을 두고 그쪽으로 움직인 것으로 예상돼요."
+        else:
+            assessment = "영상에서 보이는 행동과 연결된 움직임으로 예상돼요."
     return observed + assessment
