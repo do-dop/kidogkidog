@@ -25,9 +25,10 @@ def interpretive_question_kind(query: str) -> str | None:
 
 def _description(event: dict[str, Any]) -> str:
     raw = str(event.get("action") or event.get("summary") or "").strip()
-    if re.search(r"있는 구간으로 감지|감지됨", raw):
+    generic = r"있는 구간으로 감지|감지됨|초 동안 움직임을 보인|추정되는 구간"
+    if re.search(generic, raw):
         summary = str(event.get("summary") or "").strip()
-        raw = summary if summary and not re.search(r"있는 구간으로 감지|감지됨", summary) else ""
+        raw = summary if summary and not re.search(generic, summary) else ""
     raw = re.sub(r"^(?:반려동물|강아지|고양이)(?:이|가|은|는)\s*", "", raw)
     raw = re.sub(r"것으로 보임\.?$", "모습", raw)
     raw = re.sub(r"(하고|하는) 모습이 관찰됨\.?$", r"\1 모습", raw)
