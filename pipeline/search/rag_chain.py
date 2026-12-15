@@ -235,7 +235,8 @@ def _run_interpretive_query(
 
     selected = select_context_events(kind, events)
     results = []
-    for event in selected:
+    answer_events = []
+    for rank, event in enumerate(selected):
         result = event_as_search_result(event, float(event.get("confidence") or 0.5))
         if not result or not result.get("s3_key"):
             continue
@@ -254,15 +255,18 @@ def _run_interpretive_query(
                 "playback_end": moment + 3.0,
             })
         result["match_level"] = "interpretive_context"
+        result["score"] = 1.0 - rank * 0.01
         results.append(result)
+        answer_events.append({**event, "answer_time": result["timestamp"]})
 
-    answer = build_interpretive_answer(kind, selected)
+    answer_events = answer_events or selected
+    answer = build_interpretive_answer(kind, answer_events)
     return {
         **base,
         "answer": answer,
         "results": results,
         "evidence_items": results,
-        "behavior_events": selected,
+        "behavior_events": answer_events,
         "match_level": "interpretive_context",
     }
 

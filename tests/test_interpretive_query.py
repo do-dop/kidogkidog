@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from pipeline.search import rag_chain as rag
 from pipeline.search.interpretive_query import build_interpretive_answer, interpretive_question_kind
+from pipeline.search.result_grouping import group_results_by_video
 
 
 def event(event_id, action, target="", second=10.0):
@@ -41,7 +42,7 @@ class InterpretiveQueryTests(unittest.TestCase):
             happiness = rag.run_rag_query("영상 속 반려동물이 가장 행복해 보이는 순간은 언제야?", video_id="clip")
 
         self.assertIn("사료 그릇에 접근하여 먹이를 먹는 모습", hunger["answer"])
-        self.assertIn("00:08 무렵", hunger["answer"])
+        self.assertIn("00:10 무렵", hunger["answer"])
         self.assertIn("배고픔과 관련된 단서", hunger["answer"])
         self.assertIn("배가 고팠을 가능성이 있어 보여요", hunger["answer"])
         self.assertNotIn("찾지 못했", hunger["answer"])
@@ -108,6 +109,21 @@ class InterpretiveQueryTests(unittest.TestCase):
             result = rag.run_rag_query("영상 속 반려동물의 기분은 어때 보여?", video_id="clip")
         self.assertEqual(result["query_type"], "interpretive")
         self.assertIn("편안하게 쉬는 모습으로 예상돼요", result["answer"])
+
+    def test_answer_times_and_happiness_card_follow_returned_scene(self):
+        feeding = event(7, "반려동물이 사료 그릇에 접근하여 먹이를 먹는 모습", "사료 그릇", 44)
+        feeding["start_time"] = 12
+        waiting = event(8, "반려동물이 배식을 기다리는 모습", "자동 급식기", 6.5)
+        missing_frame = event(9, "반려동물이 주변을 탐색하는 모습", "", 62)
+        missing_frame["source_frames"] = []
+        with patch.object(rag, "get_behavior_events", return_value=[waiting, feeding, missing_frame]):
+            result = rag.run_rag_query("영상 속 반려동물이 가장 행복해 보이는 순간은 언제야?", video_id="clip")
+        self.assertIn("00:44 무렵 사료 그릇에 접근하여 먹이를 먹는 모습", result["answer"])
+        self.assertNotIn("주변을 탐색", result["answer"])
+        self.assertEqual(result["results"][0]["timestamp"], 44)
+        self.assertEqual(len(result["results"]), 2)
+        grouped = group_results_by_video(result["results"], 5)
+        self.assertEqual(grouped[0]["timestamp"], 44)
 
 
 if __name__ == "__main__":

@@ -46,6 +46,11 @@ def select_context_events(kind: str, events: list[dict[str, Any]], limit: int = 
     def score(event: dict[str, Any]) -> tuple[float, float, float]:
         description = " ".join(str(event.get(key) or "") for key in ("action", "summary", "target_object"))
         match = len(re.findall(preferred, description))
+        if kind == "happiness":
+            if re.search(r"놀|꼬리\s*흔|교감|상호작용", description):
+                match += 20
+            elif re.search(r"사료|먹이|음식|밥|간식|급식|먹", description):
+                match += 5 + len(re.findall(r"사료|먹이|음식|밥|간식|급식|먹", description))
         if kind == "hunger" and re.search(r"물\s*(?:그릇|마시)|음수", description) and not re.search(r"사료|먹이|음식|밥|간식|급식|먹", description):
             match = 0
         return (float(match), float(event.get("interestingness") or 0), float(event.get("confidence") or 0))
@@ -75,7 +80,7 @@ def build_interpretive_answer(kind: str, events: list[dict[str, Any]]) -> str:
         action = _description(event)
         if not action:
             continue
-        moment = event.get("start_time")
+        moment = event.get("answer_time", event.get("start_time"))
         try:
             time_label = f"{format_event_time(event, float(moment))} 무렵 " if moment is not None else ""
         except (TypeError, ValueError):
