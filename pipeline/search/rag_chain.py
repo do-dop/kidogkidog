@@ -27,6 +27,11 @@ from pipeline.search.species_verification import confirmed_cat_frame_ids
 from pipeline.search.color_grounding import asks_about_color, include_explicit_color_events, verify_color_results
 from pipeline.search.scene_verification import verify_uncertain_scene
 from pipeline.search.query_normalization import normalize_search_query
+from pipeline.search.interpretive_query import (
+    build_interpretive_answer,
+    interpretive_question_kind,
+    select_context_events,
+)
 from pipeline.storage.capture_time import trusted_capture_time
 
 SEQUENCE_MIN_RESULTS = 10
@@ -148,6 +153,15 @@ def run_rag_query(
     event_end: float | None = None,
 ) -> dict:
     query = normalize_search_query(query)
+    interpretation = interpretive_question_kind(query)
+    if interpretation and classify_with_rules(query).question_type != QuestionType.AGGREGATE:
+        return _run_interpretive_query(
+            query=query,
+            kind=interpretation,
+            video_id=video_id,
+            recording_date=recording_date,
+            time_range=time_range,
+        )
     # 기분·상태를 묻는 질문은 장면 이름이 아니라 모습으로 답해야 한다.
     if is_state_question(query) and classify_with_rules(query).question_type != QuestionType.AGGREGATE:
         state_result = _run_state_query(query, video_id, top_k, recording_date, time_range)
@@ -188,6 +202,69 @@ def run_rag_query(
         return verify_uncertain_scene(query, video_id, result, top_k)
     result = include_explicit_color_events(query, result, video_id, recording_date, time_range)
     return verify_color_results(query, result, top_k)
+
+
+def _run_interpretive_query(
+    query: str,
+    kind: str,
+    video_id: str | None,
+    recording_date: str | None,
+    time_range: dict[str, int] | None,
+) -> dict[str, Any]:
+    """Use the video's actions as context without treating an inference as a match."""
+    base = {
+        "query": query,
+        "video_id": video_id,
+        "results": [],
+        "evidence_items": [],
+        "behavior_events": [],
+        "used_llm": False,
+        "query_type": "interpretive",
+    }
+    if not video_id:
+        prompt = "어느 영상을 기준으로 볼까요? 영상을 선택하면 보이는 행동을 바탕으로 설명해드릴게요."
+        return {**base, "answer": prompt, "clarification": {"question": prompt, "options": []}}
+
+    try:
+        events = _filter_events_by_datetime(
+            get_behavior_events(video_id=video_id, limit=300), recording_date, time_range,
+        )
+    except Exception as exc:
+        print(f"해석 질문의 행동 조회 실패: {exc}", flush=True)
+        return {**base, "answer": "영상의 행동 정보를 확인하려면 잠시 후 다시 시도해 주세요."}
+
+    selected = select_context_events(kind, events)
+    results = []
+    for event in selected:
+        result = event_as_search_result(event, float(event.get("confidence") or 0.5))
+        if not result or not result.get("s3_key"):
+            continue
+        # The event interval may cover a long chunk. Link to the actual source
+        # frame and a short playable window around it.
+        source = next((frame for frame in event.get("source_frames") or []
+                       if isinstance(frame, dict) and frame.get("s3_key") == result["s3_key"]), None)
+        moment = _safe_float((source or {}).get("timestamp"))
+        if moment is not None:
+            result.update({
+                "timestamp": moment,
+                "representative_timestamp": moment,
+                "scene_start": max(moment - 2.0, 0.0),
+                "scene_end": moment + 3.0,
+                "playback_start": max(moment - 2.0, 0.0),
+                "playback_end": moment + 3.0,
+            })
+        result["match_level"] = "interpretive_context"
+        results.append(result)
+
+    answer = build_interpretive_answer(kind, selected)
+    return {
+        **base,
+        "answer": answer,
+        "results": results,
+        "evidence_items": results,
+        "behavior_events": selected,
+        "match_level": "interpretive_context",
+    }
 
 
 def _run_rag_query(
