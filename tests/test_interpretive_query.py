@@ -101,7 +101,8 @@ class InterpretiveQueryTests(unittest.TestCase):
     def test_generic_detection_record_is_excluded_from_explanation(self):
         drinking = event(10, "강아지가 물을 마시는 모습", "물그릇")
         generic = event(11, "반려동물이 있는 구간으로 감지됨")
-        selected = select_context_events("hunger", [drinking, generic])
+        movement = event(14, "반려동물이 6.0초 동안 움직임을 보인 것으로 추정되는 구간입니다")
+        selected = select_context_events("hunger", [drinking, generic, movement])
         self.assertEqual([row["id"] for row in selected], [10])
 
     def test_intent_and_cause_name_the_observed_action(self):
