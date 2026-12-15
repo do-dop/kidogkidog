@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from pipeline.search import rag_chain as rag
-from pipeline.search.interpretive_query import build_interpretive_answer, interpretive_question_kind
+from pipeline.search.interpretive_query import build_interpretive_answer, interpretive_question_kind, select_context_events
 from pipeline.search.result_grouping import group_results_by_video
 
 
@@ -85,7 +85,7 @@ class InterpretiveQueryTests(unittest.TestCase):
         water = event(3, "강아지가 물그릇으로 다가가 물을 마시는 모습", "물그릇")
         food = event(4, "강아지가 사료를 먹는 모습", "사료 그릇")
         answer = build_interpretive_answer("intent", [water, food])
-        self.assertIn("물그릇 쪽으로 관심을 보이며 움직인 것으로 예상돼요", answer)
+        self.assertIn("물을 마시려는 움직임으로 예상돼요", answer)
         self.assertNotIn("물그릇에 다가가 먹이를 먹으려는", answer)
 
     def test_unrelated_movement_uses_positive_comparison(self):
@@ -97,6 +97,20 @@ class InterpretiveQueryTests(unittest.TestCase):
             result = rag.run_rag_query("영상 속 반려동물은 배가 고픈 것 같아?", video_id="clip")
         self.assertIn("잠시 후 다시 시도해 주세요", result["answer"])
         self.assertNotIn("못했", result["answer"])
+
+    def test_generic_detection_record_is_excluded_from_explanation(self):
+        drinking = event(10, "강아지가 물을 마시는 모습", "물그릇")
+        generic = event(11, "반려동물이 있는 구간으로 감지됨")
+        selected = select_context_events("hunger", [drinking, generic])
+        self.assertEqual([row["id"] for row in selected], [10])
+
+    def test_intent_and_cause_name_the_observed_action(self):
+        drinking = [event(12, "강아지가 물을 마시는 모습", "물그릇")]
+        obstacle = [event(13, "강아지가 장애물을 넘어서는 모습", "장애물")]
+        self.assertIn("물을 마시려는 움직임으로 예상돼요", build_interpretive_answer("intent", drinking))
+        self.assertIn("물을 마시기 위한 움직임으로 예상돼요", build_interpretive_answer("cause", drinking))
+        self.assertIn("장애물을 넘어가려는 움직임으로 예상돼요", build_interpretive_answer("intent", obstacle))
+        self.assertIn("장애물을 넘으려는 시도", build_interpretive_answer("cause", obstacle))
 
     def test_selected_video_is_required(self):
         result = rag.run_rag_query("영상 속 반려동물은 배가 고픈 것 같아?")
