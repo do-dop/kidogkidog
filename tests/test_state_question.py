@@ -65,7 +65,7 @@ def test_first_scene_mood_survives_video_selection(monkeypatch):
     monkeypatch.setattr(rag_chain, "get_behavior_events_for_aggregation", lambda **kw: events)
     preview, detail = [_run_state_query("기분이 어때?", v, 3, None, None) for v in (None, "v1")]
     assert preview["results"][0] == detail["results"][0]
-    assert "기분을 가늠하기 어려워요" in detail["answer"]
+    assert "특별히 불안해 보이지는 않아요" in detail["answer"]  # 먹는 장면은 기분을 단정하지 않고 중립으로 답한다
     assert "신나" in detail["results"][1]["summary"]
     assert "신나" not in detail["answer"]
 
@@ -97,4 +97,15 @@ def test_today_does_not_use_undated_or_old_footage(monkeypatch):
 
 def test_eating_alone_is_not_a_mood(monkeypatch):
     monkeypatch.setattr(rag_chain, "get_behavior_events_for_aggregation", lambda **kw: [_event(1, "밥을 먹고 있어요")])
-    assert "기분을 가늠하기 어려워요" in _run_state_query("기분이 어때?", "v1", 3, None, None)["answer"]
+    answer = _run_state_query("기분이 어때?", "v1", 3, None, None)["answer"]
+    assert "특별히 불안해 보이지는 않아요" in answer and "여유" not in answer
+
+
+def test_scene_mood_answers_even_without_emotion_cue():
+    from pipeline.search.rag_chain import _scene_mood
+    assert _scene_mood("반려동물이 물을 마시는 것으로 보임")[0] == "특별히 불안해 보이지는 않아요"
+    assert _scene_mood("강아지가 거실 바닥을 지나감")[0] == "차분해 보여요"
+    assert _scene_mood("강아지가 소파 위에 올라감")[0] == "활기차 보여요"
+    assert _scene_mood("뭔가를 하고 있음")[0] == "특별히 불안해 보이지는 않아요"
+    assert _scene_mood("동작을 확인하지 못했음") is None  # 불분명하다고 적힌 설명은 그대로 물러선다
+    assert _scene_mood("   ") is None
