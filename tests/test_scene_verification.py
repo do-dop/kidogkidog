@@ -118,6 +118,17 @@ class SceneVerificationTests(unittest.TestCase):
                 )
                 self.assertEqual(scene_verification._verify_transition_states("밖으로 나오는 장면", frames, schema), expected)
 
+    def test_exhausted_budget_skips_more_calls_and_preserves_uncertainty(self):
+        payload = {"match_level": "unverified_action", "results": []}
+        with patch.dict("os.environ", {"OPENAI_API_KEY": "test"}), patch.object(
+            scene_verification, "monotonic", side_effect=[0, 14]
+        ), patch.object(scene_verification, "_candidate_windows", return_value=[{}]), patch.object(
+            scene_verification, "_verification_plan"
+        ) as plan:
+            self.assertIs(scene_verification.verify_uncertain_scene("수영 장면", "v", payload, 3), payload)
+            plan.assert_not_called()
+        self.assertEqual(scene_verification._timeout(30), 30)
+
     def test_verified_moment_controls_playback_and_negative_is_preserved(self):
         original = {"match_level": "related_event", "answer": "세부 조건 미확인",
                     "results": [_result(26, 22, 31)], "behavior_events": [{"id": 1}]}

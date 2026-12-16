@@ -153,7 +153,7 @@ def playable_and_consistent(result):
             return False
         if not (item["event_start"] <= ts <= item["event_end"]):
             return False
-        if item["playback_start"] != max(ts - 3, 0) or item["playback_end"] != ts + 5:
+        if not (0 <= item["playback_start"] <= ts < item["playback_end"] <= ts + 5):
             return False
         if ts not in [frame["timestamp"] for frame in item["step_frames"]]:
             return False

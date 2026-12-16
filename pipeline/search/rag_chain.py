@@ -19,7 +19,7 @@ from db.behavior_events import (
 from pipeline.search.aggregate_query import ACTION_PATTERNS, count_episodes, event_matches_action, is_scene_event, parse_count_action
 from pipeline.search.event_text_search import best_specific_event, event_as_search_result
 from pipeline.search.question_router import QuestionType, classify_with_rules
-from pipeline.search.sequence_query import is_sequence_query, run_sequence_query
+from pipeline.search.sequence_query import has_explicit_sequence_intent, is_sequence_query, run_sequence_query
 from pipeline.search.object_presence import find_presence_scenes, find_qualified_presence_candidates
 from pipeline.search.grounded_action_search import find_grounded_action_scenes, find_action_event_scenes
 from pipeline.search.video_time import format_event_time, format_frame_time
@@ -37,7 +37,6 @@ from pipeline.search.ambiguous_fallback import (
     choose_context_events,
     is_inferential_question,
 )
-from pipeline.search.state_answer_tone import qualify_emotion_answer
 from pipeline.storage.capture_time import trusted_capture_time
 
 SEQUENCE_MIN_RESULTS = 10
@@ -159,8 +158,12 @@ def run_rag_query(
     event_end: float | None = None,
 ) -> dict:
     query = normalize_search_query(query)
+    count_query = classify_with_rules(query).question_type == QuestionType.AGGREGATE
     interpretation = interpretive_question_kind(query)
-    if interpretation and classify_with_rules(query).question_type != QuestionType.AGGREGATE:
+    # Explicit whole-video interpretation is distinct from a scene preview.
+    if interpretation == "mood" and (not video_id or _query_species(query) or not re.search(r"영상\s*(?:속|전체)", query)):
+        interpretation = None
+    if interpretation and not count_query:
         return _run_interpretive_query(
             query=query,
             kind=interpretation,
@@ -168,9 +171,34 @@ def run_rag_query(
             recording_date=recording_date,
             time_range=time_range,
         )
+    # 명시적인 시간 기준이 있는 질문은 일반 장면의 모호성 검사보다 먼저 처리한다.
+    # 추천 질문은 원본 이벤트 연결을 유지하고 "그때" 같은 지시어는 재확인한다.
+    if (not count_query and source_event_id is None and event_start is None and event_end is None
+            and has_explicit_sequence_intent(query) and is_sequence_query(query)):
+        return run_sequence_query(
+            query=query, video_id=video_id, top_k=max(top_k, SEQUENCE_MIN_RESULTS),
+            recording_date=recording_date, time_range=time_range,
+        )
+    if not count_query and source_event_id is None and event_start is None and event_end is None:
+        theme = _recommendation_theme(query)
+        if theme:
+            return _recommend_scenes(query, theme, video_id, top_k, recording_date, time_range)
     # 기분·상태를 묻는 질문은 장면 이름이 아니라 모습으로 답해야 한다.
-    if is_state_question(query) and classify_with_rules(query).question_type != QuestionType.AGGREGATE:
-        state_result = _run_state_query(query, video_id, top_k, recording_date, time_range)
+    if is_state_question(query) and not count_query:
+        if video_id and "장면" in query and not _query_species(query):
+            from pipeline.search.state_frame_answer import answer_state_from_frames
+            try:
+                has_events = bool(get_top_behavior_events(video_id=video_id, limit=1))
+            except Exception as exc:
+                print(f"상태 질문 기록 조회 실패: {type(exc).__name__}", flush=True)
+                has_events = None
+            if has_events is False:
+                visual = answer_state_from_frames(query, video_id, top_k, recording_date, time_range)
+                if visual:
+                    return visual
+            state_result = None
+        else:
+            state_result = _run_state_query(query, video_id, top_k, recording_date, time_range)
         if state_result is not None:
             return state_result
     # Question meaning is assessed before retrieval. An unrelated event must
@@ -179,7 +207,7 @@ def run_rag_query(
     from pipeline.search.question_understanding import question_clarity
 
     inferential = is_inferential_question(query)
-    if classify_with_rules(query).question_type != QuestionType.AGGREGATE:
+    if not count_query:
         if needs_scene_clarification(query) and not inferential:
             return _clarify_scene_query(query, video_id, recording_date, time_range)
         clarity = question_clarity(query.strip()) if not inferential else "clear"
@@ -866,39 +894,136 @@ def _event_state_bucket(event: dict[str, Any]) -> str | None:
     return next((name for name, pattern, _, _ in _STATE_BUCKETS if pattern.search(text)), None)
 
 
-def _answer_state_with_llm(query: str, events: list[dict[str, Any]]) -> str | None:
-    """보이는 행동을 근거로 분위기를 판단해 답한다. 키가 없거나 실패하면 None."""
-    if not os.getenv("OPENAI_API_KEY") or not events:
-        return None
-    lines = "\n".join(
-        f"- {_soften_summary(str(event.get('summary') or event.get('action') or ''))}"
-        for event in events[:10]
+def _state_species_matches(event: dict[str, Any], wanted: str) -> bool:
+    """A detector tag alone can misidentify the animal in a mixed video."""
+    subject = str(event.get("subject") or "")
+    if re.search(r"인형|장난감|toy", subject, re.I):
+        return False
+    text = subject if subject not in ("", "반려동물", "pet") else str(event.get("action") or event.get("summary") or "")
+    text = re.sub(r"\b(dogs?|puppy|puppies)\b", "강아지", text, flags=re.I)
+    text = re.sub(r"\b(cats?|kittens?)\b", "고양이", text, flags=re.I)
+    other = _CAT_WORDS if wanted == "dog" else _DOG_WORDS
+    return _query_species(text) == wanted and not other.search(
+        f"{event.get('action') or ''} {event.get('summary') or ''}"
     )
-    try:
-        from langchain_core.output_parsers import StrOutputParser
-        from langchain_core.prompts import ChatPromptTemplate
-        from langchain_openai import ChatOpenAI
 
-        prompt = ChatPromptTemplate.from_messages([
-            ("system", (
-                "너는 반려동물 영상 검색 서비스의 답변 도우미다. 사용자가 반려동물의 기분이나 상태를 묻는다.\n"
-                "- 아래 '관찰된 모습'만 근거로, 질문에 첫 문장에서 직접 답한다. 예: '전반적으로 편안하고 활기차 보여요.'\n"
-                "- 표정·몸짓·행동에서 읽히는 분위기는 '~해 보여요'처럼 조심스럽게 판단한다.\n"
-                "- 걷기나 시선 이동처럼 중립적인 행동만으로 질문한 감정이 없다고 단정하지 않는다. 한 행동이 여러 감정으로 읽힐 수 있으면 그 가능성을 짧게 덧붙인다.\n"
-                "- 둘째 문장에서 그렇게 본 이유를 관찰된 모습 한두 가지로 짧게 든다.\n"
-                "- 관찰된 모습에 없는 일을 지어내지 않는다. 불안·긴장 단서가 섞여 있으면 숨기지 않고 함께 말한다.\n"
-                "- 문장은 '~해 보여요', '~하고 있어요', '~예요'처럼 맞춤법에 맞는 해요체로 끝낸다('보이에요', '관찰되었어요' 같은 표현은 쓰지 않는다).\n"
-                "- 시간, 수치, 기술 용어는 쓰지 않는다. 한국어 두 문장 이내."
-            )),
-            ("human", "질문: {query}\n\n관찰된 모습:\n{lines}"),
-        ])
-        answer = (prompt | ChatOpenAI(model="gpt-4o-mini", temperature=0) | StrOutputParser()).invoke(
-            {"query": query, "lines": lines}
-        ).strip()
-        return answer or None
+
+# Match broad highlight requests only. Keep concrete actions, counts and
+# questions like "편안해 보여?" on their respective search paths.
+_THEMES = {
+    "귀여운": (r"귀여운|귀여웠던|귀엽게", ("애교", "뒹굴기", "장난감 놀이", "놀이", "낮잠")),
+    "웃긴": (r"웃긴|웃기는|재밌는|재미있는", ("특이한 몸짓", "뒹굴기", "장난")),
+    "활발한": (r"활발한|활기찬|신나는", ("점프", "달리기", "놀이")),
+    "편안한": (r"편안한|평온한|느긋한", ("낮잠", "휴식", "기지개")),
+}
+_HIGHLIGHT_ACTIONS = {
+    "애교": r"애교|부비|비비|꾹꾹",
+    "뒹굴기": r"뒹굴|몸을 (?:굴리|비틀)",
+    "장난감 놀이": r"장난감.{0,20}(?:물고|밀어|건드|치고|쳐서|놀|당겨)",
+    "놀이": r"놀고|노는|놀아|장난을 치",
+    "낮잠": r"잠을 자|잠들|낮잠|자고 있",
+    "특이한 몸짓": r"갸웃|두 앞발을 들어|빙글|폴짝",
+    "장난": r"장난을 치|장난감.{0,20}(?:떨어뜨|잡아당)",
+    "점프": r"점프|뛰어(?:오|내|들)",
+    "달리기": r"달리|달려|뛰어(?:다|가|감)|질주",
+    "휴식": r"쉬고|쉬는|휴식|누워 있|엎드려 있",
+    "기지개": r"기지개",
+}
+
+
+def _recommendation_theme(query):
+    text = re.sub(r"\s+", "", query)
+    for theme, (words, _) in _THEMES.items():
+        if re.fullmatch(
+            rf"(?:오늘|어제)?(?:우리|가장|제일|좀|강아지|고양이|반려동물|멍멍이|냥이|의|가|이)*"
+            rf"(?:{words})(?:강아지|고양이|반려동물)?(?:장면|모습|순간|영상|클립|하이라이트)"
+            r"(?:들)?(?:을|를)?(?:좀)?(?:보여|찾아|골라|추천해?|모아)?(?:줘|주세요|줄래|줄래요)?[.!?]*",
+            text,
+        ):
+            return theme
+    return None
+
+
+def _recommend_scenes(query, theme, video_id, top_k, recording_date, time_range):
+    def response(answer, frames=None, events=None):
+        return {"query": query, "video_id": video_id, "query_type": "recommendation",
+                "answer": answer, "results": frames or [], "evidence_items": frames or [],
+                "behavior_events": events or [], "used_llm": False}
+
+    if "오늘" in query or "어제" in query:
+        day = datetime.now(ZoneInfo("Asia/Seoul")).date() - timedelta(days=int("어제" in query))
+        if recording_date and recording_date != day.isoformat():
+            return response("질문과 선택한 날짜가 달라요. 날짜 필터를 확인해 주세요.")
+        recording_date = day.isoformat()
+    try:
+        rows = get_behavior_events_for_aggregation(video_id=video_id)
     except Exception as exc:
-        print(f"상태 질문 LLM 답변 실패: {exc}", flush=True)
+        print(f"추천 장면 조회 실패: {exc}", flush=True)
+        return response("행동 기록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.")
+
+    wanted = _query_species(query)
+    candidates = []
+    for event in _deduplicate_behavior_events(_filter_events_by_datetime(rows, recording_date, time_range)):
+        vid = event.get("video_id")
+        if not vid or (video_id and vid != video_id):
+            continue
+        if wanted and not _state_species_matches(event, wanted):
+            continue
+        action = event.get("action") or event.get("summary") or ""
+        if re.search(r"않|아님|못했|불분명|다치|위험|공격|두려|불안", action):
+            continue
+        reason = next((key for key in _THEMES[theme][1] if re.search(_HIGHLIGHT_ACTIONS[key], action)), None)
+        if not reason:
+            continue
+        for source in event.get("source_frames") or []:
+            if not isinstance(source, dict) or not source.get("s3_key"):
+                continue
+            if not _matches_datetime_filter(trusted_capture_time(source), recording_date, time_range):
+                continue
+            pets = {"dog", "cat"}.intersection(_normalize_labels(source.get("object_labels")).lower().replace(" ", "").split(","))
+            if wanted and pets - {wanted}:
+                continue
+            if not pets and not re.search(r"반려동물|강아지|고양이|dog|cat|puppy|kitten", str(event.get("subject") or "") + action):
+                continue
+            candidates.append((bool(pets), float(event.get("interestingness") or 0), reason, event, source, action))
+
+    # Prefer detected pets, then vary the action and recording. Do not fill
+    # the quota with other frames of the same action in the same video.
+    frames, events, reasons, videos, keys = [], [], set(), set(), set()
+    while candidates and len(frames) < top_k:
+        _, _, reason, event, source, action = max(candidates, key=lambda c: (
+            c[0], c[2] not in reasons, c[3]["video_id"] not in videos, c[1]))
+        vid = event["video_id"]
+        reasons.add(reason)
+        videos.add(vid)
+        keys.add(source["s3_key"])
+        candidates = [c for c in candidates if c[4]["s3_key"] not in keys
+                      and (c[2], c[3]["video_id"]) != (reason, vid)]
+        selected = {**event, "source_frames": [source]}
+        raw = _frames_from_behavior_events([selected], video_id, limit=1)
+        frame = _attach_event_window_to_frames(raw, event)[0]
+        frame.update(match_level="recommended_scene", summary=f"{reason} · {_soften_summary(action)}")
+        frames.append(frame)
+        events.append(event)
+    if not frames:
+        return response(f"이 범위에서는 {theme} 장면으로 추천할 만한 행동을 찾지 못했어요.")
+    return response(f"{theme} 모습으로 느껴질 만한 장면 {len(frames)}개를 골라봤어요.", frames, events)
+
+
+def _scene_mood(text: str) -> tuple[str, str] | None:
+    """Use the same visible behavior for the preview and selected answer."""
+    if re.search(r"않|못했|아님|불분명", text):
         return None
+    for pattern, impression, reason in (
+        (r"도망|경계|몸을 떨|무서워", "조금 긴장한 듯해요", "경계하는 듯한 몸짓이 보여요"),
+        (r"뒤척.{0,12}놀|뒹굴.{0,12}놀|장난|놀고|꼬리.{0,4}흔", "신나 보여요", "몸을 움직이며 노는 모습이 보여요"),
+        (r"잠을 자|낮잠|잠들|누워.{0,8}쉬|쉬고|쉬는", "편안해 보여요", "가만히 쉬는 모습이 보여요"),
+        (r"탐색|둘러보|주변을 바라|살펴보", "호기심이 있어 보여요", "주변을 살펴보고 있어요"),
+        (r"뛰어다|달리|달려|활발|점프", "활기차 보여요", "활발하게 움직이고 있어요"),
+    ):
+        if re.search(pattern, text):
+            return impression, reason
+    return None
 
 
 def _run_state_query(
@@ -909,71 +1034,93 @@ def _run_state_query(
     time_range: dict[str, int] | None,
 ) -> dict[str, Any] | None:
     """기분·상태 질문. 감정을 단정하지 않고, 영상에서 많이 보이는 모습을 근거로 답한다."""
+    relative_day = "오늘" if "오늘" in query else "어제" if "어제" in query else None
+    if relative_day:
+        day = datetime.now(ZoneInfo("Asia/Seoul")).date() - timedelta(days=int(relative_day == "어제"))
+        if recording_date and recording_date != day.isoformat():
+            return {"query": query, "video_id": video_id, "query_type": "state",
+                    "answer": f"선택한 날짜와 {relative_day} 날짜가 달라요. 날짜 필터를 확인해 주세요.",
+                    "results": [], "evidence_items": [], "behavior_events": [], "used_llm": False}
+        recording_date = day.isoformat()
+    wanted = _query_species(query)
     try:
-        has_filter = _has_datetime_filter(recording_date, time_range)
-        events = get_top_behavior_events(video_id=video_id, limit=200 if has_filter else 40)
-        events = _deduplicate_behavior_events(_filter_events_by_datetime(events, recording_date, time_range))
+        events = get_behavior_events_for_aggregation(video_id=video_id)
+        events = _filter_events_by_datetime(events, recording_date, time_range)
+        if wanted:
+            events = [e for e in events if _state_species_matches(e, wanted)]
+        events = _deduplicate_behavior_events(events)
     except Exception as exc:
         print(f"상태 질문 이벤트 조회 실패: {exc}", flush=True)
-        return None
+        return {"query": query, "video_id": video_id, "query_type": "state",
+                "answer": "행동 기록을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.",
+                "results": [], "evidence_items": [], "behavior_events": [], "used_llm": False}
 
-    if not events:
-        from pipeline.search.state_frame_answer import answer_state_from_frames
+    if not events and not wanted:
+        if video_id and not relative_day:
+            from pipeline.search.state_frame_answer import answer_state_from_frames
+            visual = answer_state_from_frames(query, video_id, top_k, recording_date, time_range)
+            if visual:
+                return visual
+        return {
+            "query": query, "video_id": video_id, "query_type": "state",
+            "answer": (f"{relative_day} 촬영된 것으로 확인되는 장면이 없어 기분을 가늠하기 어려워요."
+                       if relative_day else "이 범위에는 분석된 행동 기록이 아직 없어서 기분을 말씀드리기 어려워요."),
+            "results": [], "evidence_items": [], "behavior_events": [], "used_llm": False,
+        }
 
-        # An indexed video can still contain visible evidence when event
-        # extraction produced no rows. Inspect its frames before stopping.
-        visual_answer = answer_state_from_frames(
-            query, video_id, top_k, recording_date, time_range,
-        )
-        if visual_answer is not None:
-            return visual_answer
-        return None
-
-    buckets: dict[str, list[dict[str, Any]]] = {}
-    for event in events:
-        name = _event_state_bucket(event)
-        if name:
-            buckets.setdefault(name, []).append(event)
-
-    # 먹고 마시는 모습은 기분의 단서가 아니다. 쉬거나 움직이거나 경계하는 모습이 있으면 그쪽을 먼저 본다.
-    mood_buckets = {name: rows for name, rows in buckets.items() if name != "eating"}
-    if mood_buckets:
-        top_name = max(mood_buckets, key=lambda name: len(mood_buckets[name]))
-        _, _, scene_label, mood_label = next(b for b in _STATE_BUCKETS if b[0] == top_name)
-        chosen = mood_buckets[top_name]
-        answer = (
-            f"전반적으로 {mood_label}. 영상에서 {scene_label}이 눈에 띄어요."
-        )
-    elif buckets:
-        chosen = buckets["eating"]
-        answer = (
-            "특별히 불안하거나 지쳐 보이는 모습은 없어요. 먹고 마시는 모습이 많이 보여요."
-        )
-    else:
-        chosen = events
-        answer = "뚜렷한 기분 변화는 보이지 않아요. 가장 눈에 띄는 모습을 아래 장면으로 보여드려요."
-
-    llm_answer = _answer_state_with_llm(query, events)
-    if llm_answer:
-        answer = qualify_emotion_answer(query, llm_answer)
-
-    chosen = sorted(chosen, key=lambda e: float(e.get("interestingness") or 0.0), reverse=True)
-    evidence, matched = [], []
-    for event in chosen:
-        frames = _frames_from_behavior_events([event], video_id=video_id, limit=1)
-        if not frames or not frames[0].get("s3_key"):
+    # Sample different videos in a global search and different behaviors in
+    # a selected video. Rank only playable records, before choosing any mood.
+    ranked = sorted(events, key=lambda e: float(e.get("interestingness") or 0), reverse=True)
+    primary, extra, seen = [], [], set()
+    for event in ranked:
+        if video_id and event.get("video_id") != video_id:
             continue
+        description = event.get("action") or event.get("summary")
+        if not description or not event.get("video_id"):
+            continue
+        source = next((f for f in event.get("source_frames") or []
+                       if isinstance(f, dict) and f.get("s3_key")
+                       and (not wanted or ({"dog", "cat"} - {wanted}).isdisjoint(
+                           _normalize_labels(f.get("object_labels")).lower().replace(" ", "").split(",")))
+                       and _matches_datetime_filter(trusted_capture_time(f), recording_date, time_range)), None)
+        if not source:
+            continue
+        key = _event_state_bucket(event) if video_id else event["video_id"]
+        (extra if key in seen else primary).append((event, source, description))
+        seen.add(key)
+
+    evidence, matched = [], []
+    choices = primary + extra if video_id else primary
+    for event, source, description in choices[:max(1, top_k)]:
+        frames = _frames_from_behavior_events([{**event, "source_frames": [source]}], video_id, limit=1)
         frame = _attach_event_window_to_frames(frames, event)[0]
-        frame["summary"] = event.get("summary")
+        frame["summary"] = _soften_summary(str(description))
+        frame["match_level"] = "state_scene"
         evidence.append(frame)
         matched.append(event)
-        if len(evidence) >= max(top_k, 3):
-            break
+
+    if not evidence:
+        animal = "강아지" if wanted == "dog" else "고양이"
+        answer = (f"이 범위에서 {animal}로 확인되는 장면이 없어 기분을 가늠하기 어려워요."
+                  if wanted else "상태를 살펴볼 수 있는 영상이 아직 없어요.")
+    else:
+        # Each video button opens the first ranked scene of that video.
+        # Never borrow a mood from another moment in the same recording.
+        cues = [_scene_mood(frame["summary"]) for frame in evidence]
+        for frame, cue in zip(evidence, cues):
+            frame["summary"] = (cue[0] if cue else "기분을 가늠하기 어려워요") + " · " + frame["summary"]
+        if not video_id:
+            answer = "영상 이름을 누르면 해당 장면의 기분과 행동을 볼 수 있어요."
+        elif cues[0]:
+            impression, reason = cues[0]
+            answer = f"이 장면에서는 {impression}. {reason}."
+        else:
+            answer = "이 장면만으로는 기분을 가늠하기 어려워요. 표정이나 몸짓이 더 잘 보이는 장면이 필요해요."
 
     return {
         "query": query, "video_id": video_id, "answer": answer,
         "results": evidence, "evidence_items": evidence,
-        "behavior_events": matched, "used_llm": bool(llm_answer),
+        "behavior_events": matched, "used_llm": False, "query_type": "state",
     }
 
 
@@ -1053,6 +1200,9 @@ def _run_aggregate_query(
             frames = _frames_from_behavior_events(episode["events"], episode["video_id"], limit=1)
             if frames:
                 frame = frames[0]
+                start, end = episode["start_time"], episode["end_time"]
+                frame["playback_start"] = max(0.0, start - 0.5)
+                frame["playback_end"] = max(start + 1.0, end + 0.5)
                 frame["event_start"] = episode["start_time"]
                 frame["event_end"] = episode["end_time"]
                 frame["source_event_id"] = episode["event_ids"][0]
@@ -1153,6 +1303,28 @@ def _run_reviewed_qualitative_count(
         return _empty_aggregate_result(
             query, video_id, "이 행동의 저장된 근거가 없어 시간대를 확인할 수 없어요.")
     start, end = float(span["start_time"]), float(span["end_time"])
+    # Separate observable intervals without turning incomplete transitions
+    # into an exact count. Leave the reviewed span intact for ambiguous clips.
+    if action in {"head_lift", "water_enter"}:
+        episodes = count_episodes(related)
+        cards = []
+        for episode in episodes:
+            frame = _frames_from_behavior_events(episode["events"], video_id, limit=1)
+            if not frame or not frame[0].get("s3_key"):
+                continue
+            left = max(start, episode["start_time"])
+            right = min(end, episode["end_time"])
+            cards.append({**frame[0], "event_start": left, "event_end": right,
+                          "source_event_id": episode["event_ids"][0],
+                          "playback_start": max(0, left - 0.5), "playback_end": max(left + 1, right + 0.5)})
+        if len(cards) > 1:
+            shown = cards[:max(1, top_k)]
+            return {
+                "query": query, "video_id": video_id, "query_type": "intervals",
+                "answer": f"기록에서 {len(cards)}개 후보 구간을 찾았어요. " + span["uncertainty"],
+                "results": shown, "evidence_items": shown,
+                "behavior_events": related, "used_llm": False, "aggregate_result": None,
+            }
     results = _frames_from_behavior_events(related, video_id=video_id, limit=max(1, top_k))
     results = results[:1]
     if results:

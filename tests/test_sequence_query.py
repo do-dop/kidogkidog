@@ -39,6 +39,24 @@ def offset_event(event_id, start, end, summary, scene=False):
 
 
 class SequenceQueryTests(unittest.TestCase):
+    def test_global_exit_candidates_are_scoped_to_matching_videos(self):
+        exit_event = event(1, 0, 7, "강아지가 수영장에서 나왔어요")
+        other = {**event(2, 0, 9, "고양이가 밥을 먹어요"), "video_id": "cat"}
+        query = "물에서 나온 뒤에 뭘 했어?"
+        result = run_sequence_query(query, video_id=None, events=[exit_event, other])
+        self.assertEqual(result["video_candidates"], ["dog-video"])
+        self.assertFalse(result["evidence_items"])
+        second = {**exit_event, "video_id": "second"}
+        result = run_sequence_query(query, video_id=None, events=[exit_event, second])
+        self.assertCountEqual(result["video_candidates"], ["dog-video", "second"])
+
+    def test_exit_anchor_matches_pool_exit_without_confusing_entry(self):
+        events = [event(1, 0, 1, "강아지가 수영장 물속으로 들어감"),
+                  event(2, 0, 7, "강아지가 수영장에서 나왔어요"),
+                  event(3, 0, 13, "강아지가 데크를 걸어감")]
+        result = run_sequence_query("물에서 나온 뒤에 뭘 했어?", video_id="dog-video", events=events)
+        self.assertEqual([r["source_event_id"] for r in result["results"]], [3])
+
     def test_broad_timeline_keeps_one_step_per_second_and_seeks_to_each_step(self):
         events = [
             event(1, 0, 21, "반려동물이 사람 쪽으로 다가감"),
@@ -49,6 +67,8 @@ class SequenceQueryTests(unittest.TestCase):
         self.assertEqual(len(result["results"]), 2)
         self.assertEqual([card["timestamp"] for card in result["results"]], [21, 23])
         self.assertEqual([card["playback_start"] for card in result["results"]], [21, 23])
+
+        self.assertEqual(result["results"][0]["playback_end"], 23)
 
     def test_daily_behavior_summary_chooses_from_whole_video(self):
         events = [
