@@ -131,7 +131,16 @@ type AggregateResult = {
   intervals: AggregateInterval[];
 };
 
+type Followup = {
+  query: string;
+  video_id: string;
+  source_event_id: number | null;
+  recording_date: string | null;
+  time_range: { start_hour: number; end_hour: number } | null;
+};
+
 type ApiQueryResult = {
+  followups?: Followup[];
   answer?: string;
   clarification?: {
     question: string;
@@ -864,6 +873,7 @@ export default function App() {
   const [results, setResults] = useState<SearchResult[]>([]);
   const [submitted, setSubmitted] = useState(false);
   // 대화처럼 쌓이는 지난 질문들(현재 질문은 위의 상태가 들고 있다).
+  const [followups, setFollowups] = useState<Followup[]>([]);
   const [history, setHistory] = useState<PastTurnData[]>([]);
   const turnRef = useRef<HTMLDivElement | null>(null);
   // 기본은 전체 날짜. 날짜 하나로 고정하면 다른 날짜의 영상이 검색에서 보이지 않는다.
@@ -1340,7 +1350,11 @@ export default function App() {
     setScreen("chunkPlayback");
   }
 
-  async function runSearch(searchText: string, sourceOverride?: SuggestedQuestion | null, chosenVideo?: string) {
+  function askFollowup(item: Followup) {
+    void runSearch(item.query, null, item.video_id, item);
+  }
+
+  async function runSearch(searchText: string, sourceOverride?: SuggestedQuestion | null, chosenVideo?: string, followup?: Followup) {
     const nextQuery = searchText.trim();
     if (!nextQuery) return;
     const sourceForQuery = sourceOverride !== undefined
@@ -1354,11 +1368,12 @@ export default function App() {
     if (submitted && !loading && submittedQuery && (answer || results.length > 0)) {
       setHistory((turns) => [
         ...turns.slice(-19),
-        { id: Date.now(), query: submittedQuery, videoChoices, answer, type: resultQueryType, timeline: resultSequenceIntent === "timeline", aggregate: aggregateResult, excluded: excludedEventCount, results },
+        { id: Date.now(), query: submittedQuery, videoChoices, followups, answer, type: resultQueryType, timeline: resultSequenceIntent === "timeline", aggregate: aggregateResult, excluded: excludedEventCount, results },
       ]);
     }
 
     setQuery(""); // 대화처럼 다음 질문을 바로 입력할 수 있게 비운다
+    setFollowups([]);
     setSubmittedQuery(chosenVideo ? videoTitle(chosenVideo) + " · " + nextQuery : nextQuery);
     setSubmitted(true);
     setSearchRunId((id) => id + 1);
@@ -1380,13 +1395,13 @@ export default function App() {
           body: JSON.stringify({
             query: nextQuery,
             video_id: videoId || undefined,
-            recording_date: searchAllDates ? undefined : dateKey(selectedYear, selectedMonth, selectedDay),
+            recording_date: followup ? followup.recording_date : searchAllDates ? undefined : dateKey(selectedYear, selectedMonth, selectedDay),
             top_k: 3,
             user_id: userId,
-            source_event_id: sourceForQuery?.source_event_id ?? undefined,
+            source_event_id: followup?.source_event_id ?? sourceForQuery?.source_event_id ?? undefined,
             event_start: sourceForQuery?.event_start ?? undefined,
             event_end: sourceForQuery?.event_end ?? undefined,
-            time_range: {
+            time_range: followup ? followup.time_range : {
               start_hour: searchStartHour,
               end_hour: searchEndHour,
             },
@@ -1422,6 +1437,7 @@ export default function App() {
       if (!scope && payload.query_type === "state" && nextResults.length) {
         setVideoChoices([...new Set(nextResults.flatMap(r => r.videoId ? [r.videoId] : []))]);
       }
+      setFollowups(payload.followups ?? []);
       setClarification(payload.clarification ?? null);
       setResultQueryType(payload.query_type === "sequence" ? "sequence" : aggregate ? "aggregate" : "search");
       setAggregateResult(aggregate);
@@ -2015,7 +2031,7 @@ export default function App() {
                 {loading ? (
                   <div className="search-results stack">
                     {history.map((turn) => (
-                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult}
+                      <PastTurn onFollowup={loading ? undefined : askFollowup} key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult}
                         onChoose={loading ? undefined : id => void runSearch(turn.query, null, id)} />
                     ))}
                     {submittedQuery && (
@@ -2036,7 +2052,7 @@ export default function App() {
                     <div className={showInlinePlayer ? "results-split" : "results-flat"}>
                     <div className="results-main stack">
                     {history.map((turn) => (
-                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult}
+                      <PastTurn onFollowup={loading ? undefined : askFollowup} key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult}
                         onChoose={loading ? undefined : id => void runSearch(turn.query, null, id)} />
                     ))}
                     {submittedQuery && (
@@ -2119,6 +2135,7 @@ export default function App() {
                         )}
                       </>
                     )}
+                    <FollowupQuestions items={followups} onAsk={askFollowup} />
                     </div>
                     {showInlinePlayer && playbackResult && activeResult && (
                       <aside className="results-player" aria-label="선택한 영상">
@@ -3072,7 +3089,24 @@ function VideoChoices({ ids, onChoose }: { ids: string[] | null; onChoose?: (id:
   );
 }
 
+function FollowupQuestions({ items, onAsk }: { items: Followup[]; onAsk?: (item: Followup) => void }) {
+  if (!items.length) return null;
+  return (
+    <section className="followup-questions" aria-label="이어서 물어보세요">
+      <strong>이어서 물어보세요 · {videoTitle(items[0].video_id)}</strong>
+      <div className="clarification-options">
+        {items.map(item => (
+          <button key={item.query} type="button" disabled={!onAsk} onClick={() => onAsk?.(item)}>
+            {item.query}
+          </button>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 type PastTurnData = {
+  followups: Followup[];
   id: number;
   query: string;
   answer: string;
@@ -3085,7 +3119,7 @@ type PastTurnData = {
 };
 
 /** 대화에서 이미 지나간 질문과 그 결과. 카드를 누르면 오른쪽 플레이어가 그 장면으로 바뀐다. */
-function PastTurn({ turn, activeId, onOpen, onChoose }: { turn: PastTurnData; onChoose?: (id: string) => void; activeId?: string; onOpen: (result: SearchResult) => void }) {
+function PastTurn({ turn, activeId, onOpen, onChoose, onFollowup }: { onFollowup?: (item: Followup) => void; turn: PastTurnData; onChoose?: (id: string) => void; activeId?: string; onOpen: (result: SearchResult) => void }) {
   return (
     <div className="home2-turn past">
       <div className="home2-userq"><span>{turn.query}</span></div>
@@ -3115,6 +3149,7 @@ function PastTurn({ turn, activeId, onOpen, onChoose }: { turn: PastTurnData; on
           </>
         )
       )}
+      <FollowupQuestions items={turn.followups} onAsk={onFollowup} />
     </div>
   );
 }

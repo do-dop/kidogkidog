@@ -19,7 +19,7 @@ from db.behavior_events import (
 from pipeline.search.aggregate_query import ACTION_PATTERNS, count_episodes, event_matches_action, is_scene_event, parse_count_action
 from pipeline.search.event_text_search import best_specific_event, event_as_search_result
 from pipeline.search.question_router import QuestionType, classify_with_rules
-from pipeline.search.sequence_query import has_explicit_sequence_intent, is_sequence_query, run_sequence_query
+from pipeline.search.sequence_query import NEIGHBOR_QUESTIONS, has_explicit_sequence_intent, is_sequence_query, run_sequence_query
 from pipeline.search.object_presence import find_presence_scenes, find_qualified_presence_candidates
 from pipeline.search.grounded_action_search import find_grounded_action_scenes, find_action_event_scenes
 from pipeline.search.video_time import format_event_time, format_frame_time
@@ -158,6 +158,11 @@ def run_rag_query(
     event_end: float | None = None,
 ) -> dict:
     query = normalize_search_query(query)
+    if video_id and source_event_id is not None and query in NEIGHBOR_QUESTIONS:
+        return run_sequence_query(
+            query, video_id, max(top_k, SEQUENCE_MIN_RESULTS), recording_date, time_range,
+            anchor_event_id=source_event_id,
+        )
     count_query = classify_with_rules(query).question_type == QuestionType.AGGREGATE
     interpretation = interpretive_question_kind(query)
     # Explicit whole-video interpretation is distinct from a scene preview.
@@ -1135,6 +1140,7 @@ def _run_aggregate_query(
     top_k: int,
     recording_date: str | None,
     time_range: dict[str, int] | None,
+    timeline: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     parsed = parse_count_action(query)
     if parsed is None:
@@ -1161,7 +1167,8 @@ def _run_aggregate_query(
             recording_date = today.isoformat()
 
     try:
-        timeline = get_behavior_events_for_aggregation(video_id=video_id)
+        if timeline is None:
+            timeline = get_behavior_events_for_aggregation(video_id=video_id)
     except Exception as exc:
         print(f"aggregate 행동 이벤트 조회 실패: {exc}", flush=True)
         return _empty_aggregate_result(query, video_id, "행동 기록을 조회하지 못해 횟수를 계산할 수 없어요.")

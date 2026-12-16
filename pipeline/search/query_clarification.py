@@ -20,7 +20,7 @@ _ACTION_CLUES = {
     "camera_approach": r"카메라|렌즈",
 }
 
-_COUNT_QUESTIONS = {
+COUNT_QUESTIONS = {
     "drink": "물을 몇 번 마셨어?",
     "eat": "음식을 몇 번 먹었어?",
     "gate_climb": "울타리에 몇 번 올라갔어?",
@@ -73,7 +73,7 @@ def _target_for(action: str, events: list[dict[str, Any]]) -> str | None:
 
 def _option(action: str, events: list[dict[str, Any]]) -> dict[str, str]:
     target = _target_for(action, events)
-    question = _COUNT_QUESTIONS[action]
+    question = COUNT_QUESTIONS[action]
     if action == "front_paw_raise" and target:
         question = f"{target} 앞에서 앞발을 몇 번 들었어?"
     elif action == "water_enter" and target:
