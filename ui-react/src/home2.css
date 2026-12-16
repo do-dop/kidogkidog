@@ -522,6 +522,11 @@
   margin: 0;
 }
 
+/* 첫 화면에서는 검색창이 오른쪽 마스코트를 덮지 않게 폭을 제한한다(제목·안내문과 왼쪽 끝은 그대로). */
+.app-shell[data-theme="light"] .search-hero:not(.compact) .search-bar-wrap {
+  max-width: 560px;
+}
+
 .app-shell[data-theme="light"] .search-bar,
 .app-shell[data-theme="light"] .search-bar:focus-within {
   gap: 10px;
@@ -1607,7 +1612,7 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  max-width: 1200px;
+  max-width: 960px;
   width: 100%;
   margin: 0 auto;
 }
@@ -1649,7 +1654,7 @@
   z-index: 60;
   left: 50%;
   bottom: 20px;
-  width: min(1200px, calc(100vw - 48px)); /* 결과 영역과 같은 폭, 화면 중앙 */
+  width: min(960px, calc(100vw - 48px)); /* 결과 영역(960px)과 같은 폭, 화면 중앙 */
   margin: 0;
   transform: translateX(-50%);
 }
