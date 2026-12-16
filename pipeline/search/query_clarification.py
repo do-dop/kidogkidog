@@ -43,7 +43,7 @@ _SCENE_QUESTIONS = {
 }
 
 _VAGUE_REFERENCE = re.compile(
-    r"그거|이거|저거|그\s*장면|이\s*장면|저\s*장면|그\s*행동|이\s*행동|"
+    r"그거|이거|저거|그걸|이걸|저걸|그\s*장면|이\s*장면|저\s*장면|그\s*행동|이\s*행동|"
     r"그랬|그때|그\s*다음|무슨\s*행동|어떤\s*행동|뭐\s*했",
     re.I,
 )
@@ -118,6 +118,8 @@ def needs_scene_clarification(query: str) -> bool:
 
 def build_scene_clarification(query: str, events: list[dict[str, Any]]) -> dict[str, Any]:
     """Suggest recorded actions as questions, without claiming they match the user's intent."""
+    if "그때" in query:
+        return {"question": "어느 시점이 궁금하세요? 시간이나 기준이 되는 행동을 알려 주세요.", "options": []}
     broad_action_request = bool(_BROAD_ACTION_REQUEST.search(query))
     clues = re.sub(_VAGUE_REFERENCE, " ", query)
     clues = re.sub(_BROAD_ACTION_REQUEST, " ", clues)

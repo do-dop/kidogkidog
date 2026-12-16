@@ -28,12 +28,15 @@ class QueryNormalizationTests(unittest.TestCase):
 
         tipping = event(141, "sofa-video", "소파", "소파가 뒤집어졌어요")
         climbing = event(340, "kitten-video", "반려동물", "반려동물이 소파 위로 올라가고 있어요")
-        query = normalize_search_query("쇼파넘어간 장면")
-        global_result = run_sequence_query(query, events=[climbing, tipping])
-        scoped_result = run_sequence_query(query, video_id="sofa-video", events=[tipping])
-        for result in (global_result, scoped_result):
-            self.assertEqual([row["source_event_id"] for row in result["results"]], [141])
-            self.assertIn("뒤집어", result["answer"])
+        for phrase in ("쇼파넘어간 장면", "소파가 넘어가는 장면 찾아줘",
+                       "소파가 넘어가는 장면 찾아 주세요", "소파가 넘어가는 장면 찾아줄래?"):
+            with self.subTest(phrase=phrase):
+                query = normalize_search_query(phrase)
+                global_result = run_sequence_query(query, events=[climbing, tipping])
+                scoped_result = run_sequence_query(query, video_id="sofa-video", events=[tipping])
+                for result in (global_result, scoped_result):
+                    self.assertEqual([row["source_event_id"] for row in result["results"]], [141])
+                    self.assertIn("뒤집어", result["answer"])
 
 
 if __name__ == "__main__":

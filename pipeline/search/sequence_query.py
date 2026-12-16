@@ -67,6 +67,13 @@ def _is_scene_change_statement(query: str) -> bool:
     return len(terms) >= 2
 
 
+def has_explicit_sequence_intent(query: str) -> bool:
+    """Standalone ordering requests have a time anchor; '그때' and '그 다음' do not."""
+    if re.search(r"그때|그거|그걸|그\s*(?:장면|다음)", query):
+        return False
+    return bool(_ORDER_WORDS.search(query) or _temporal_marker(query))
+
+
 def is_sequence_query(query: str) -> bool:
     query = _normalize_spelling(query)
     compact = re.sub(r"\s+", "", query.lower())
@@ -374,6 +381,9 @@ def _content_terms(text: str) -> tuple[list[Term], str]:
     """
     terms: list[Term] = []
     raw: list[str] = []
+    # A trailing request is not the event predicate. Keep actual actions
+    # such as "장난감을 찾아오는" intact.
+    text = re.sub(r"찾아\s*(?:줘요?|주세요|줄래요?|줄\s*수\s*있어(?:요)?)\s*[?!.]*\s*$", "", text)
     for token in re.findall(r"[가-힣A-Za-z0-9]+", text.lower()):
         if _CONDITION_PARTICLE.fullmatch(token):  # 표지를 지우고 남은 조사('처음에'→'에')
             continue
@@ -415,6 +425,8 @@ def _place_terms(query: str) -> list[str]:
 def _variants(term: str) -> list[str]:
     """'마신'→'마시', '뛰어다닌'→'뛰어다니', '마시기'→'마시'처럼 활용 어미를 뗀 어간 후보를 함께 만든다. 한 글자 어간은 오매칭이 커서 만들지 않는다."""
     variants = [term]
+    if term in {"나온", "나왔", "나오기"}:
+        variants.extend(("나왔", "나오", "나와", "나옴"))
     code = ord(term[-1]) - 0xAC00
     if 0 <= code < 11172 and code % 28 in (4, 8):
         stem = term[:-1] + chr(ord(term[-1]) - code % 28)
@@ -474,7 +486,7 @@ def _unsupported_anchor_claim(anchor: str, event: dict[str, Any]) -> bool:
     """장소만 일치할 때 질문 속 행동까지 확인된 것으로 취급하지 않는다."""
     description = _description(event)
     claims = (
-        (r"나간|나갔|나가기|나왔|나온|나와|나오|빠져나", r"나가|나왔|나온|나와|나오|빠져나|통과"),
+        (r"나간|나갔|나가기|나왔|나온|나와|나오|빠져나", r"나가|나왔|나온|나와|나오|나옴|빠져나|통과"),
         (r"수영하|수영했|헤엄", r"수영하|수영했|헤엄"),
         (r"먹|마시", r"먹|마시"),
         (r"놀", r"놀"),
@@ -635,6 +647,11 @@ def _find_anchor(
 ) -> tuple[int, int] | None:
     """기준 장면이 속한 에피소드. 같은 에피소드 안의 여러 이벤트는 하나로 보고, 서로 다른 에피소드에 걸리면 모호하다."""
     terms, _ = _content_terms(anchor)
+    # "물에서 나온" can be recorded as "수영장에서 나왔어요". Keep both
+    # the water context and the exit predicate so an entry cannot be the anchor.
+    if re.search(r"(?<![가-힣])물(?:속)?에서\s*나", anchor):
+        terms = [("물에서", "물속에서", "수영장", "연못", "물밖", "물 밖")
+                 if "물에서" in term or "물속에서" in term else term for term in terms]
     if not terms:
         return None
     # 장소만 맞는 입수·가장자리 장면을 '수영장에서 나온' 기준으로 고르지 않는다.
@@ -809,6 +826,19 @@ def run_sequence_query(
     needs_video = intent in {"before", "after"} and not video_id
     evidence_rows: list[tuple[datetime | None, dict, int, str | None]] = []  # (row, 묶음 크기, 역할)
     if needs_video:
+        # Match inside each recording. A neighbor in another recording is
+        # never valid, even when the timestamps happen to be consecutive.
+        per_video = {}
+        for row in rows:
+            key = row[1].get("video_id")
+            if key:
+                per_video.setdefault(key, []).append(row)
+        candidates = []
+        for key, group in per_video.items():
+            span = _find_anchor(group, _episode_spans(group), anchor)
+            if span and any(not _unsupported_anchor_claim(anchor, event)
+                            for _, event in group[span[0]:span[1] + 1]):
+                candidates.append(key)
         selected = []
     elif intent in {"before", "after"}:
         spans = _episode_spans(rows)
@@ -878,8 +908,8 @@ def run_sequence_query(
         selected_groups = [[row] for row in selected]
     merged_counts = {id(group[0][1]): len(group) for group in selected_groups}
     if intent in {"before", "after"}:
-        results = [_card(event, size, role) for _, event, size, role in evidence_rows if role == "answer"]
         evidence_items = [_card(event, size, role) for _, event, size, role in evidence_rows]
+        results = [card for card in evidence_items if card["evidence_role"] == "answer"]
     else:
         results = [_card(event, merged_counts.get(id(event), 1)) for _, event in selected]
         for card, group in zip(results, selected_groups):
@@ -888,10 +918,20 @@ def run_sequence_query(
         _widen_step_spans(results, selected_groups)
         evidence_items = results
 
+    # Stop before the next step in the same chunk. Relative timestamps reset
+    # at each chunk, even when the video ID stays the same.
+    for card, following in zip(evidence_items, evidence_items[1:]):
+        chunk, marker, _ = (card.get("s3_key") or "").partition("_frame_")
+        if marker and (following.get("s3_key") or "").startswith(chunk + marker):
+            boundary = following["event_start"]
+            if boundary is not None and card["playback_start"] < float(boundary) < card["playback_end"]:
+                card["playback_end"] = float(boundary)
+
     anchor_event = rows[anchor_span[0]][1] if anchor_span is not None else None
     skipped_note = f" 재생할 수 있는 근거가 없는 장면 {unplayable_count}개는 제외했어요." if unplayable_count else ""
     if needs_video:
-        answer = "어느 영상의 행동인지 선택한 뒤 다시 질문해 주세요."
+        answer = ("어느 영상에서 이어서 볼까요?" if candidates else
+                  "기준 장면을 하나로 좁히지 못했어요. 영상을 선택해 주세요.")
     elif intent in {"before", "after"} and rows and anchor_span is None:
         answer = "어떤 장면을 기준으로 할지 하나로 좁히지 못했어요. 행동이나 장소를 조금 더 구체적으로 적어 주세요."
     elif intent in {"before", "after"} and anchor_claim_unsupported:
@@ -995,6 +1035,7 @@ def run_sequence_query(
         answer += " " + _reviewed_sequence_notes()[video_id]
 
     return {
+        **({"video_candidates": candidates} if needs_video else {}),
         "query": query_as_asked,
         "query_type": "sequence",
         "video_id": video_id,

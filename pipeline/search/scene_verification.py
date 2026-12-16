@@ -8,11 +8,25 @@ import math
 import os
 import re
 import tempfile
+from contextvars import ContextVar
+from time import monotonic
 from functools import lru_cache
 from pathlib import Path
 
 from pipeline.search.event_text_search import event_as_search_result, rank_events_by_text
 from pipeline.search.video_time import format_frame_time
+
+
+# Share the secondary verification budget across model calls in this request.
+_DEADLINE = ContextVar("scene_verification_deadline", default=math.inf)
+VERIFICATION_SECONDS = 12.0
+
+
+def _timeout(limit: float) -> float:
+    remaining = _DEADLINE.get() - monotonic()
+    if remaining <= 0:
+        raise TimeoutError("장면 재검증 시간 초과")
+    return min(limit, remaining)
 
 
 MAX_WINDOWS = 4
@@ -165,7 +179,7 @@ def _initial_target_state(query: str, frames: list[dict], target: str) -> dict |
         content.append({"type": "input_text", "text": f"Video time: {frame['time']:.2f} seconds"})
         content.append({"type": "input_image", "image_url": "data:image/jpeg;base64," +
                         base64.b64encode(frame["jpeg"]).decode("ascii"), "detail": "high"})
-    response = OpenAI(timeout=60.0, max_retries=0).responses.create(
+    response = OpenAI(timeout=_timeout(60.0), max_retries=0).responses.create(
         model=os.getenv("SCENE_VERIFY_MODEL", "gpt-4o"),
         input=[{"role": "user", "content": content}],
         text={"format": {"type": "json_object"}},
@@ -241,7 +255,7 @@ def _verify_frames(query: str, frames: list[dict], *, proposed_time: float | Non
             "image_url": "data:image/jpeg;base64," + base64.b64encode(frame["jpeg"]).decode("ascii"),
             "detail": "high",
         })
-    response = OpenAI(timeout=60.0, max_retries=0).responses.create(
+    response = OpenAI(timeout=_timeout(60.0), max_retries=0).responses.create(
         model=os.getenv("SCENE_CONFIRM_MODEL", "gpt-4o") if proposed_time is not None
               else os.getenv("SCENE_VERIFY_MODEL", "gpt-4o"),
         input=[{"role": "user", "content": content}],
@@ -265,7 +279,7 @@ def _verify_witness_frame(query: str, frames: list[dict], moment: float) -> bool
     from openai import OpenAI
 
     witness = min(frames, key=lambda frame: abs(frame["time"] - moment))
-    response = OpenAI(timeout=45.0, max_retries=0).responses.create(
+    response = OpenAI(timeout=_timeout(45.0), max_retries=0).responses.create(
         model=os.getenv("SCENE_CONFIRM_MODEL", "gpt-4o"),
         input=[{"role": "user", "content": [
             {"type": "input_text", "text": (
@@ -292,7 +306,7 @@ def _verification_plan(query: str) -> tuple[str, dict[str, str] | None]:
     """Choose the evidence type and transition states in one intent request."""
     from openai import OpenAI
 
-    response = OpenAI(timeout=20.0, max_retries=0).responses.create(
+    response = OpenAI(timeout=_timeout(20.0), max_retries=0).responses.create(
         model=os.getenv("SCENE_INTENT_MODEL", "gpt-4o-mini"),
         input=[{"role": "user", "content": (
             "Classify what visual evidence would verify this Korean video question. "
@@ -348,7 +362,7 @@ def _verify_transition_states(query: str, frames: list[dict], schema: dict[str, 
         content.append({"type": "input_text", "text": f"Time: {frame['time']:.2f} seconds"})
         content.append({"type": "input_image", "image_url": "data:image/jpeg;base64," +
                         base64.b64encode(frame["jpeg"]).decode("ascii"), "detail": "high"})
-    response = OpenAI(timeout=60.0, max_retries=0).responses.create(
+    response = OpenAI(timeout=_timeout(60.0), max_retries=0).responses.create(
         model=os.getenv("SCENE_CONFIRM_MODEL", "gpt-4o"),
         input=[{"role": "user", "content": content}],
         text={"format": {"type": "json_object"}},
@@ -381,8 +395,16 @@ def verify_uncertain_scene(query: str, video_id: str | None, payload: dict, top_
     if (not video_id or not _SCENE_QUESTION.search(query) or not os.getenv("OPENAI_API_KEY") or
             payload.get("match_level") not in {"related_event", "unverified_action", "unverified_species"}):
         return payload
+    token = _DEADLINE.set(monotonic() + VERIFICATION_SECONDS)
+    try:
+        return _verify_candidates(query, video_id, payload, top_k)
+    finally:
+        _DEADLINE.reset(token)
+
+
+def _verify_candidates(query: str, video_id: str, payload: dict, top_k: int) -> dict:
     windows = _candidate_windows(query, video_id, payload)
-    if not windows:
+    if not windows or monotonic() >= _DEADLINE.get():
         return payload
 
     try:
@@ -399,6 +421,8 @@ def verify_uncertain_scene(query: str, video_id: str | None, payload: dict, top_
     with tempfile.TemporaryDirectory(prefix="kidog-scene-") as directory:
         downloaded: dict[str, tuple[Path, float] | None] = {}
         for window in windows:
+            if monotonic() >= _DEADLINE.get():
+                break
             key = window["chunk"]
             if key not in downloaded:
                 path = Path(directory) / f"chunk-{len(downloaded)}.mp4"
@@ -457,7 +481,7 @@ def verify_uncertain_scene(query: str, video_id: str | None, payload: dict, top_
             confirmed.append(result)
             if len(confirmed) >= requested_count:
                 break
-        if (not confirmed and mode == "transition" and schema
+        if (not confirmed and monotonic() < _DEADLINE.get() and mode == "transition" and schema
                 and payload.get("match_level") == "unverified_action"):
             # Only a short first chunk can support a useful "already there at
             # the start" explanation. Other chunks may contain the transition.
