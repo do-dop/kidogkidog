@@ -4760,3 +4760,25 @@ html, #root { width: 100%; min-width: 0; }
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ==========================================================================
+   검색 결과 폭 제한: 채팅 화면처럼 가운데의 읽기 편한 폭에 모은다.
+   플레이어가 붙은 2단 화면은 960px(플레이어 380px), 목록만 보일 때는 760px.
+   ========================================================================== */
+.search-results {
+  width: 100%;
+  max-width: 960px;
+  margin-inline: auto;
+}
+
+.search-results .results-flat {
+  max-width: 760px;
+  margin-inline: auto;
+}
+
+/* 1100px 이하에서는 기존 규칙대로 1단이 되므로 그 위에서만 플레이어 칸을 줄인다. */
+@media (min-width: 1101px) {
+  .search-results .results-split {
+    grid-template-columns: minmax(0, 1fr) 380px;
+  }
+}
