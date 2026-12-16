@@ -224,12 +224,30 @@ def _contextualize_ambiguous_result(
     scenes = result.get("results") or []
     if scenes and not all(scene.get("match_level") in {"related", "related_event"} for scene in scenes):
         return result
-    if scenes:
-        observations = [
-            {"action": scene.get("summary"), "summary": scene.get("summary"),
-             "start_time": scene.get("timestamp"), "source_frames": [scene]}
-            for scene in scenes if scene.get("summary")
-        ]
+    observations = [
+        {"action": scene.get("summary"), "summary": scene.get("summary"),
+         "start_time": scene.get("timestamp"), "source_frames": [scene]}
+        for scene in scenes if scene.get("summary")
+    ]
+    if not video_id:
+        return result
+    try:
+        events = _filter_events_by_datetime(
+            get_behavior_events(video_id=video_id, limit=300), recording_date, time_range,
+        )
+    except Exception as exc:
+        print(f"모호한 질문의 참고 행동 조회 실패: {exc}", flush=True)
+        events = []
+    selected = choose_context_events(query, events)
+    cards, answer_events = [], []
+    for event in selected:
+        card = event_as_search_result(event, float(event.get("confidence") or 0.5))
+        if not card or not card.get("s3_key"):
+            continue
+        card["match_level"] = "interpretive_context"
+        cards.append(card)
+        answer_events.append({**event, "answer_time": card.get("timestamp")})
+    if not cards:
         if observations:
             context_scenes = [{**scene, "match_level": "interpretive_context"} for scene in scenes]
             return {
@@ -241,27 +259,6 @@ def _contextualize_ambiguous_result(
                 "match_level": "interpretive_context",
                 "used_llm": False,
             }
-        # A frame hit without a summary cannot explain an intent or cause.
-        # Try the selected video's observed actions before giving up.
-    if not video_id:
-        return result
-    try:
-        events = _filter_events_by_datetime(
-            get_behavior_events(video_id=video_id, limit=300), recording_date, time_range,
-        )
-    except Exception as exc:
-        print(f"모호한 질문의 참고 행동 조회 실패: {exc}", flush=True)
-        return result
-    selected = choose_context_events(query, events)
-    cards, answer_events = [], []
-    for event in selected:
-        card = event_as_search_result(event, float(event.get("confidence") or 0.5))
-        if not card or not card.get("s3_key"):
-            continue
-        card["match_level"] = "interpretive_context"
-        cards.append(card)
-        answer_events.append({**event, "answer_time": card.get("timestamp")})
-    if not cards:
         if selected:
             return {**result, "answer": build_contextual_answer(query, selected)}
         return {**result, "answer": "영상에서 살펴볼 행동이나 시간대를 골라 주시면 그 구간을 함께 찾아볼게요."}
