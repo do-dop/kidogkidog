@@ -226,7 +226,7 @@ type SuggestedQuestion = {
 };
 
 const defaultPetName = "코코";
-const defaultUserName = "도";
+const defaultUserName = "마이";
 const defaultPetAvatar = "🐕";
 const petAvatarOptions = ["🐕", "🐈", "🐦", "🐰", "🐹", "🐢", "🐠", "🦜"];
 const defaultBehaviorQuestions = new Set([
@@ -823,7 +823,10 @@ export default function App() {
   const [menuOpen, setMenuOpen] = useState(false);
   const [screen, setScreen] = useState<Screen>("search");
   const [userId] = useState(demoUserId);
-  const [userName, setUserName] = useState(() => window.localStorage.getItem("kidogkidog_user_name") || defaultUserName);
+  const [userName, setUserName] = useState(() => {
+    const savedName = window.localStorage.getItem("kidogkidog_user_name");
+    return savedName && savedName !== "도" ? savedName : defaultUserName;
+  });
   const [petName, setPetName] = useState(() => window.localStorage.getItem("kidogkidog_pet_name") || defaultPetName);
   const [notificationBehavior, setNotificationBehavior] = useState(() => window.localStorage.getItem("kidogkidog_notification_behavior") || "");
   const [now, setNow] = useState(() => new Date());
@@ -889,6 +892,12 @@ export default function App() {
   const recordingsRef = useRef<HTMLDivElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
   const [searchRunId, setSearchRunId] = useState(0);
+
+  useEffect(() => {
+    if (window.localStorage.getItem("kidogkidog_user_name") === "도") {
+      window.localStorage.setItem("kidogkidog_user_name", defaultUserName);
+    }
+  }, []);
 
   useEffect(() => {
     // 서버가 쉬고 있다 깨어날 때는 첫 검색이 수십 초 걸린다. 멈춘 것으로 보이지 않게 알려 준다.
