@@ -103,6 +103,13 @@ def build_contextual_answer(query: str, events: list[dict[str, Any]]) -> str:
     if not observations:
         return "영상의 행동을 함께 살펴볼까요? 보고 싶은 장면을 골라 주세요."
 
+    # A model may add an unobserved motive (leaving home, seeking comfort,
+    # waiting for someone) to an otherwise useful action description. For
+    # direct cause, destination, and bodily-need questions, compose the
+    # bounded inference from the selected observations instead.
+    if re.search(r"왜|이유|때문|어디로|어느\s*쪽|가려고|향하|목이\s*(?:마르|마른|말라)|갈증", query):
+        return _grounded_fallback_answer(query, events)
+
     system = (
         "반려동물 영상 질문에 한국어 해요체로 2~3문장 답한다. 모든 문장을 '~요.' 또는 '~예요.'로 끝낸다. "
         "첫 문장에서 질문에 직접 답한다. "
@@ -141,24 +148,24 @@ def build_contextual_answer(query: str, events: list[dict[str, Any]]) -> str:
 
 def _grounded_fallback_answer(query: str, events: list[dict[str, Any]]) -> str:
     """Answer from the observed action if text generation is unavailable."""
-    event = events[0]
-    raw = str(event.get("summary") or event.get("action") or "").strip().rstrip(".")
-    raw = raw.replace("영상 초반에 ", "")
-    action = str(event.get("action") or raw)
-    target = str(event.get("target_object") or "").strip()
-    if raw.endswith(("요", "다")):
-        observation = raw + "."
-    else:
-        description = _description(event)
-        observation = f"{description}이 보여요." if description.endswith("모습") else f"{description} 모습이 보여요."
-    moment = event.get("answer_time", event.get("start_time"))
-    try:
-        time = format_event_time(event, float(moment)) if moment is not None else ""
-    except (TypeError, ValueError):
-        time = ""
-    if time:
-        observation = f"{time} 무렵 {observation}"
+    if re.search(r"멈추|멈춰|서\s*있", query) and re.search(r"왜|이유|때문", query):
+        eating = next((item for item in events if re.search(
+            r"먹|사료|그릇|식사", " ".join(str(item.get(key) or "") for key in ("action", "summary"))
+        )), None)
+        looking = next((item for item in events if re.search(
+            r"바라|살피|고개|두리번", " ".join(str(item.get(key) or "") for key in ("action", "summary"))
+        ) and item is not eating), None)
+        if eating and looking:
+            return "먹던 행동을 잠시 멈추고 주변을 살피는 것으로 예상돼요. " + \
+                _observed_sentence(eating) + " " + _observed_sentence(looking)
+        if eating:
+            return "먹는 행동을 이어가기 위해 잠시 머문 것으로 예상돼요. " + _observed_sentence(eating)
 
+    event = events[0]
+    observation = _observed_sentence(event)
+    action = str(event.get("action") or event.get("summary") or "")
+    raw = str(event.get("summary") or action)
+    target = str(event.get("target_object") or "").strip()
     evidence = f"{action} {raw}"
     if re.search(r"목이\s*(?:마르|마른|말라)|갈증|물\s*마시고\s*싶", query):
         if re.search(r"마시|마심|음수|물(?:을|도)?\s*먹", evidence):
@@ -173,8 +180,6 @@ def _grounded_fallback_answer(query: str, events: list[dict[str, Any]]) -> str:
             return f"한곳에 머무는 모습이 중심이에요. {observation}"
         return f"이동 목적보다는 지금 하는 행동이 두드러져요. {observation}"
     if re.search(r"왜|이유|때문", query):
-        if re.search(r"멈추|멈춰|서\s*있", query) and re.search(r"먹|사료|그릇|식사", evidence):
-            return f"먹는 행동을 이어가기 위해 잠시 머문 것으로 예상돼요. {observation}"
         if re.search(r"마시|음수", evidence):
             return f"물을 마시려는 행동과 이어진 움직임으로 예상돼요. {observation}"
         if target and re.search(r"걸|이동|향하|다가|접근", evidence):
@@ -186,3 +191,21 @@ def _grounded_fallback_answer(query: str, events: list[dict[str, Any]]) -> str:
             return f"{subject.group()}에게 관심을 보이는 듯한 행동으로 예상돼요. {observation}"
         return f"{subject.group()}과의 상호작용보다 지금 보이는 행동이 두드러져요. {observation}"
     return f"{observation} 이 모습을 바탕으로 질문하신 상태를 조심스럽게 예상할 수 있어요."
+
+
+def _observed_sentence(event: dict[str, Any]) -> str:
+    raw = str(event.get("summary") or event.get("action") or "").strip().rstrip(".")
+    raw = raw.replace("영상 초반에 ", "")
+    if raw.endswith(("요", "다")):
+        observation = raw + "."
+    else:
+        description = _description(event)
+        observation = f"{description}이 보여요." if description.endswith("모습") else f"{description} 모습이 보여요."
+    moment = event.get("answer_time", event.get("start_time"))
+    try:
+        time = format_event_time(event, float(moment)) if moment is not None else ""
+    except (TypeError, ValueError):
+        time = ""
+    if time:
+        observation = f"{time} 무렵 {observation}"
+    return observation
