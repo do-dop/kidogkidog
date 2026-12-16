@@ -740,6 +740,9 @@ def _widen_step_spans(cards: list[dict[str, Any]], groups: list[list[tuple[datet
         card["event_end"] = round(max(new_end, card["event_start"]), 2)
 
 
+NEIGHBOR_QUESTIONS = ("이 장면 전에는 뭐 했어?", "이 장면 다음에는 뭐 했어?")
+
+
 def run_sequence_query(
     query: str,
     video_id: str | None = None,
@@ -747,6 +750,7 @@ def run_sequence_query(
     recording_date: str | None = None,
     time_range: dict | None = None,
     events: list[dict[str, Any]] | None = None,
+    anchor_event_id: int | None = None,
 ) -> dict:
     """전체 후보를 시간순으로 정렬하고 근거 프레임을 함께 돌려준다.
 
@@ -842,7 +846,14 @@ def run_sequence_query(
         selected = []
     elif intent in {"before", "after"}:
         spans = _episode_spans(rows)
-        anchor_span = _find_anchor(rows, spans, anchor)
+        if anchor_event_id is None:
+            anchor_span = _find_anchor(rows, spans, anchor)
+        else:
+            # 같은 행동이 여러 번 등장해도 사용자가 보고 있던 구간만 기준으로 삼는다.
+            anchor_span = next((span for span in spans if any(
+                str(rows[i][1].get("id")) == str(anchor_event_id)
+                for i in range(span[0], span[1] + 1)
+            )), None)
         if anchor_span is not None:
             anchor_claim_unsupported = all(
                 _unsupported_anchor_claim(anchor, rows[k][1]) for k in range(anchor_span[0], anchor_span[1] + 1)

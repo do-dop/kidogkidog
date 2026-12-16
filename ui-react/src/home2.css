@@ -2009,3 +2009,22 @@
   background: rgba(255, 255, 255, 0.18);
   border-color: transparent;
 }
+
+.followup-questions {
+  display: grid;
+  gap: 10px;
+  padding: 12px 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+
+.followup-questions button {
+  border-radius: 20px;
+  text-align: left;
+}
+
+.followup-questions button:disabled {
+  cursor: wait;
+  opacity: .65;
+}

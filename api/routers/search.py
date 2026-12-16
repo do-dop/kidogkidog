@@ -120,4 +120,13 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
     if rag_result.get("clarification") is not None:
         response["clarification"] = rag_result["clarification"]
 
+    response["followups"] = []
+    if grouped_results and not response.get("clarification") and "video_candidates" not in response:
+        try:
+            from pipeline.search.followups import build_followups
+
+            response["followups"] = build_followups(response, request.time_range.dict() if request.time_range else None)
+        except Exception as exc:
+            print(f"후속 질문 생성 실패: {exc}", flush=True)
+
     return response
