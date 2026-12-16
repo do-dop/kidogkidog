@@ -1,6 +1,9 @@
 // Display names for the videos currently available in staging. Keep video IDs
 // as API values and storage keys; these names are only for the visible UI.
 const titles: Record<string, string> = {
+  eval_kitten_bottom: "장난감 기차에 들어가는 고양이",
+  eval_kitten_tl: "장난감 인형을 떨어뜨리는 고양이",
+  eval_kitten_tr: "소파에 올라가는 고양이",
   IMG_6483: "그릇에서 밥 먹는 반려동물",
   IMG_8450_2: "자동 급식기 앞의 반려동물",
   dog_drinking_water: "물 마시는 강아지",
@@ -25,6 +28,7 @@ const titles: Record<string, string> = {
   smartbench_0747: "초인종 앞의 고양이",
   smartbench_0936: "유리문 앞에서 앞발 드는 강아지",
   smartbench_0949: "목줄을 맨 강아지",
+  smartbench_0949_v3: "목줄을 맨 강아지",
   two_dogs: "함께 있는 강아지 두 마리",
 };
 
@@ -34,6 +38,7 @@ export function videoTitle(videoId?: string): string {
 }
 
 export function showInSearchVideoOptions(videoId: string): boolean {
+  if (videoId === "smartbench_0949" || videoId === "smartbench_0064") return false;
   if (videoId.startsWith("eval_") || videoId === "smartbench_0949_v3") return true;
-  return videoId !== "smartbench_0064" && /[가-힣]/.test(videoTitle(videoId));
+  return /[가-힣]/.test(videoTitle(videoId));
 }
