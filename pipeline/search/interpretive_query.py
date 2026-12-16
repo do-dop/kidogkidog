@@ -23,6 +23,20 @@ def interpretive_question_kind(query: str) -> str | None:
     return None
 
 
+def _clock_seconds(label: str) -> float:
+    """화면에 보이는 'MM:SS'(또는 'H:MM:SS') 시각을 초로 바꿔 정렬 기준으로 쓴다.
+
+    청크 안의 초(moment)는 청크마다 0부터 다시 시작해 영상 시각 순서와 다르다.
+    """
+    try:
+        total = 0.0
+        for part in label.split(":"):
+            total = total * 60 + float(part)
+        return total
+    except ValueError:
+        return float("inf")
+
+
 def _description(event: dict[str, Any]) -> str:
     raw = str(event.get("action") or event.get("summary") or "").strip()
     generic = r"있는 구간으로 감지|감지됨|초 동안 움직임을 보인|추정되는 구간"
@@ -87,7 +101,7 @@ def build_interpretive_answer(kind: str, events: list[dict[str, Any]]) -> str:
         moment = event.get("answer_time", event.get("start_time"))
         try:
             time_label = format_event_time(event, float(moment)) if moment is not None else ""
-            order = float(moment) if moment is not None else float("inf")
+            order = _clock_seconds(time_label)
         except (TypeError, ValueError):
             time_label, order = "", float("inf")
         scenes.append((order, f"{time_label} {action if action.endswith('모습') else action + ' 모습'}".strip()))
