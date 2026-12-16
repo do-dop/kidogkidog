@@ -47,7 +47,7 @@ class QuestionUnderstandingTests(unittest.TestCase):
             result = rag_chain.run_rag_query("코코 장면 보여줘", video_id="selected_video")
         retrieve.assert_not_called()
         self.assertNotIn("이해하지 못했어요", result["answer"])
-        self.assertIn("말씀하신 건가요", result["answer"])
+        self.assertIn("이 장면들은 어떠세요?", result["answer"])
         self.assertTrue(result["clarification"]["options"])
 
 

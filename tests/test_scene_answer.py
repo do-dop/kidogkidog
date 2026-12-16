@@ -17,7 +17,8 @@ class SceneAnswerTests(unittest.TestCase):
     def test_partial_answer_keeps_the_uncertainty(self):
         answer = build_scene_answer([scene("반려동물이 젖을 먹음", match_level="related_event")])
         self.assertIn("젖 먹는 장면", answer)
-        self.assertIn("세부 조건까지는 확인하지 못했어요", answer)
+        self.assertIn("가까운 장면으로", answer)
+        self.assertIn("이 장면은 어떠세요?", answer)
 
     def test_eating_motion_does_not_require_a_food_noun(self):
         for summary in (
@@ -96,7 +97,7 @@ class SceneAnswerTests(unittest.TestCase):
         self.assertIn("관련 장면", build_scene_answer([scene("")]))
 
     def test_empty_result_does_not_claim_the_action_did_not_happen(self):
-        self.assertIn("아직 확인하지 못했어요", build_scene_answer([]))
+        self.assertIn("함께 찾아볼게요", build_scene_answer([]))
 
     def test_fractional_seconds_use_the_same_floor_as_video_cards(self):
         answer = build_scene_answer([scene("사료를 먹음", timestamp=2.8)])
