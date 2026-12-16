@@ -20,6 +20,44 @@ _DRINK = re.compile(r"물.{0,8}마시|마시.{0,8}물|음수")
 _FOOD = re.compile(r"사료|먹이|음식|밥|간식|급식|먹")
 
 
+def _unsupported_focus(query: str, evidence: str) -> str:
+    """Name a requested behavior only when the selected events do not describe it."""
+    focus_patterns = (
+        (r"다른\s*(?:동물|강아지|고양이|개)", "다른 동물에게 관심을 보이는 모습",
+         r"다른\s*(?:동물|강아지|고양이|개)|두\s*마리|서로|상호작용|교감"),
+        (r"(?:사람|보호자|주인).*(?:반가워|관심|교감)|(?:반가워|교감).*(?:사람|보호자|주인)",
+         "사람과 반갑게 교감하는 모습", r"사람|보호자|주인|상호작용|교감"),
+        (r"(?:주변|사방).*(?:경계|살피|둘러)|경계|살피|둘러보", "주변을 살피는 모습",
+         r"경계|살피|둘러|탐색|주변을\s*보"),
+        (r"(?:계속|같은\s*곳).*(?:바라보|응시)|바라보|응시", "한곳을 바라보는 모습",
+         r"바라보|응시|주시|쳐다보"),
+        (r"멈춰|가만히|머무르", "멈춰 머무는 모습", r"멈추|가만|머무|기다"),
+        (r"갑자기|급하게|급히", "갑작스럽게 움직이는 모습", r"갑자기|급하게|급히|빠르게|순간"),
+        (r"기다리", "무언가를 기다리는 모습", r"기다리|대기"),
+        (r"쉬고\s*싶|피곤", "쉬려는 모습", r"쉬|휴식|누워|잠"),
+        (r"목이\s*(?:마르|마른|말라)|갈증", "갈증을 느끼는 모습", _DRINK.pattern),
+        (r"배\s*고프|먹고\s*싶", "먹이를 찾는 모습", _FOOD.pattern),
+    )
+    for question_pattern, focus, evidence_pattern in focus_patterns:
+        if re.search(question_pattern, query) and not re.search(evidence_pattern, evidence):
+            return focus
+    return ""
+
+
+def _main_behavior(evidence: str, first_description: str) -> str:
+    if _DRINK.search(evidence):
+        return "물을 마시는 행동"
+    if re.search(r"장애물.{0,12}넘", evidence):
+        return "장애물을 넘으려는 행동"
+    if "기다" in evidence and _FOOD.search(evidence):
+        return "먹이를 기다리는 행동"
+    if _FOOD.search(evidence):
+        return "먹이를 먹는 행동"
+    if _ACTIVE.search(evidence):
+        return "움직이며 활동하는 행동"
+    return first_description if first_description.endswith("모습") else first_description + " 모습"
+
+
 def is_inferential_question(query: str) -> bool:
     """Detect an inference request, not a particular saved question sentence."""
     return bool(_INFERENCE.search(query))
@@ -31,6 +69,9 @@ def choose_context_events(query: str, events: list[dict[str, Any]], limit: int =
     wants_food = bool(re.search(r"배\s*고프|먹고\s*싶|음식|사료", query))
     wants_wait = "기다" in query
     wants_calm = bool(re.search(r"차분|편안|쉬고\s*싶|피곤", query))
+    wants_other_animal = bool(re.search(r"다른\s*(?:동물|강아지|고양이|개)", query))
+    wants_person = bool(re.search(r"사람|보호자|주인", query))
+    wants_looking = bool(re.search(r"경계|살피|둘러보|바라보|응시", query))
 
     def rank(event: dict[str, Any]) -> tuple[float, float, float]:
         description = " ".join(str(event.get(key) or "") for key in ("action", "summary", "target_object"))
@@ -39,6 +80,9 @@ def choose_context_events(query: str, events: list[dict[str, Any]], limit: int =
             + (4 if wants_food and _FOOD.search(description) else 0)
             + (4 if wants_wait and "기다" in description else 0)
             + (4 if wants_calm and _QUIET.search(description) else 0)
+            + (6 if wants_other_animal and re.search(r"다른\s*(?:동물|강아지|고양이|개)|두\s*마리|서로|상호작용|교감", description) else 0)
+            + (6 if wants_person and re.search(r"사람|보호자|주인|상호작용|교감", description) else 0)
+            + (4 if wants_looking and re.search(r"경계|살피|둘러|탐색|바라보|응시|주시", description) else 0)
         )
         return semantic, float(event.get("interestingness") or 0), float(event.get("confidence") or 0)
 
@@ -82,6 +126,7 @@ def build_contextual_answer(query: str, events: list[dict[str, Any]]) -> str:
         return "영상의 행동을 함께 살펴볼까요? 보고 싶은 장면을 골라 주세요."
     observed = ", ".join(observations) + ("이 보여요." if descriptions[-1].endswith("모습") else " 모습이 보여요.")
     evidence = " ".join(str(event.get(key) or "") for event in events for key in ("action", "summary", "target_object"))
+    first_evidence = " ".join(str(events[0].get(key) or "") for key in ("action", "summary", "target_object"))
     first = observations[0] + ("이 보여요." if descriptions[0].endswith("모습") else " 모습이 보여요.")
 
     if re.search(r"차분|편안|쉬고\s*싶|피곤", query) and _ACTIVE.search(evidence) and not _QUIET.search(evidence):
@@ -102,8 +147,15 @@ def build_contextual_answer(query: str, events: list[dict[str, Any]]) -> str:
                 else f"움직임의 방향을 살펴보려면 {first_time or '이 구간'}부터 확인해 보세요. {first}")
     if re.search(r"먹고\s*싶|배\s*고프", query) and _FOOD.search(evidence):
         return f"먹이에 관심을 보이는 행동으로 예상돼요. {first}"
+    unsupported = _unsupported_focus(query, evidence)
+    if unsupported:
+        main_behavior = _main_behavior(first_evidence, descriptions[0])
+        if re.search(r"이유|왜|때문", query):
+            return f"{first} 이 구간에서는 {main_behavior}이 두드러져요. {unsupported}의 이유를 추정하기보다 이 행동을 먼저 살펴보세요."
+        return f"{unsupported}보다는 {main_behavior}이 두드러져요. {first} 이 장면은 어때요?"
     if re.search(r"이유|왜|때문", query) and "기다" in evidence:
         return f"{observed} 잠시 머무른 모습은 기다리는 행동과 이어진 것으로 예상돼요."
     if _FOOD.search(evidence):
         return f"먹이를 기다리거나 먹는 흐름이 중심이에요. {observed}"
-    return f"{first} 질문하신 상태를 살펴볼 참고 구간으로 골랐어요."
+    main_behavior = _main_behavior(first_evidence, descriptions[0])
+    return f"{main_behavior}이 이 영상에서 두드러져요. {first} 이 장면은 어때요?"

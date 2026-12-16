@@ -28,6 +28,12 @@ class AmbiguousFallbackTests(unittest.TestCase):
         events = [event("장애물을 넘어서는 모습"), event("물 그릇에서 물을 마시는 모습")]
         self.assertIn("물", choose_context_events("목이 마른 것 같아?", events)[0]["action"])
 
+    def test_social_action_is_prioritized_when_it_exists(self):
+        events = [event("물 그릇에서 물을 마시는 모습"), event("다른 강아지와 서로 교감하는 모습")]
+        selected = choose_context_events("다른 동물에게 관심이 있어 보여?", events)
+        self.assertIn("교감", selected[0]["action"])
+        self.assertNotIn("보다는", build_contextual_answer("다른 동물에게 관심이 있어 보여?", selected))
+
     def test_calm_question_explains_active_observation(self):
         answer = build_contextual_answer("어느 장면에서 차분해 보여?", [event("장애물을 넘어서는 모습")])
         self.assertIn("장애물을 넘어서는", answer)
@@ -86,6 +92,30 @@ class AmbiguousFallbackTests(unittest.TestCase):
         self.assertEqual(len({answer.split(". ")[0] for answer in answers}), 3)
         self.assertTrue(all("영상에는" not in answer and "이 장면은 어떠세요?" not in answer
                             for answer in answers))
+
+    def test_unrelated_social_question_explains_observed_action(self):
+        answer = build_contextual_answer(
+            "다른 동물에게 관심이 있어 보여?", [event("물 그릇에서 물을 마시는 모습")]
+        )
+        self.assertIn("다른 동물에게 관심을 보이는 모습보다는", answer)
+        self.assertIn("물을 마시는 행동이 두드러져요", answer)
+        self.assertIn("12", answer)
+        self.assertIn("이 장면은 어때요?", answer)
+        self.assertNotIn("질문하신 상태를 살펴볼 참고 구간", answer)
+
+    def test_different_unsupported_questions_get_different_explanations(self):
+        drinking = [event("물 그릇에서 물을 마시는 모습")]
+        animal = build_contextual_answer("다른 동물에게 관심이 있어 보여?", drinking)
+        waiting = build_contextual_answer("무엇을 기다리는 것 같아?", drinking)
+        looking = build_contextual_answer("같은 곳을 계속 바라보는 이유는 뭐야?", drinking)
+        self.assertEqual(len({animal, waiting, looking}), 3)
+        self.assertTrue(all("질문하신 상태를 살펴볼 참고 구간" not in answer
+                            for answer in (animal, waiting, looking)))
+        self.assertIn("이 행동을 먼저 살펴보세요", looking)
+
+    def test_rest_question_does_not_use_generic_reference_phrase(self):
+        answer = build_contextual_answer("쉬고 싶어 하는 것 같아?", [event("물을 마시는 모습")])
+        self.assertIn("쉬려는 모습보다는 물을 마시는 행동", answer)
 
 
 if __name__ == "__main__":
