@@ -31,8 +31,9 @@ class AmbiguousFallbackTests(unittest.TestCase):
     def test_calm_question_explains_active_observation(self):
         answer = build_contextual_answer("어느 장면에서 차분해 보여?", [event("장애물을 넘어서는 모습")])
         self.assertIn("장애물을 넘어서는", answer)
-        self.assertIn("활동적인 장면", answer)
-        self.assertIn("이 장면은 어떠세요?", answer)
+        self.assertIn("활동적인 쪽", answer)
+        self.assertNotIn("영상에는", answer)
+        self.assertNotIn("이 장면은 어떠세요?", answer)
         self.assertNotIn("확인하지 못했어요", answer)
 
     def test_low_score_gets_video_action_and_reference_card(self):
@@ -69,9 +70,22 @@ class AmbiguousFallbackTests(unittest.TestCase):
         with patch("pipeline.search.rag_chain._run_rag_query", return_value=base), \
              patch("pipeline.search.rag_chain.verify_uncertain_scene", side_effect=lambda *args: args[2]):
             result = run_rag_query("어느 장면에서 가장 차분해 보여?", video_id="video")
-        self.assertIn("활동적인 장면", result["answer"])
+        self.assertIn("활동적인 쪽", result["answer"])
         self.assertNotIn("확인하지 못했어요", result["answer"])
         self.assertEqual(result["results"][0]["match_level"], "interpretive_context")
+
+    def test_question_types_have_different_sentence_shapes(self):
+        drinking = [event("물 그릇에서 물을 마시는 모습")]
+        obstacle = [event("장애물을 넘어서는 모습")]
+        feeding = [event("사료 그릇에 접근해 먹이를 먹는 모습", "사료 그릇")]
+        answers = [
+            build_contextual_answer("목이 마른 것 같아?", drinking),
+            build_contextual_answer("차분해 보여?", obstacle),
+            build_contextual_answer("어디로 가려고 하는 것 같아?", feeding),
+        ]
+        self.assertEqual(len({answer.split(". ")[0] for answer in answers}), 3)
+        self.assertTrue(all("영상에는" not in answer and "이 장면은 어떠세요?" not in answer
+                            for answer in answers))
 
 
 if __name__ == "__main__":
