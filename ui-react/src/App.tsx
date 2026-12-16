@@ -78,6 +78,7 @@ type SearchResult = {
   timelineSeconds?: number;
   matchedSceneCount?: number;
   relatedScenes?: SearchResult[];
+  scenesExpanded?: boolean;
 };
 
 type StepFrame = {
@@ -622,6 +623,9 @@ function nameVideosInAnswer(answer: string, results: SearchResult[]) {
   }, answer);
 }
 
+const FIRST_SCENES_TOP_K = 10;
+const MORE_SCENES_TOP_K = 50;
+
 function pickRelevantResults(items: SearchResult[]) {
   // 이미 일치가 확인된 결과는 점수 차이로 숨기지 않는다. 답변이 말한 장면이 모두 보여야 한다.
   if (items.every((item) => MATCH_LABELS[item.matchLevel ?? ""])) return items;
@@ -903,6 +907,8 @@ export default function App() {
   const [activeResult, setActiveResult] = useState<SearchResult | null>(null);
   const [playbackRevision, setPlaybackRevision] = useState(0);
   const [activeScene, setActiveScene] = useState<SearchResult | null>(null);
+  const [loadingMoreScenes, setLoadingMoreScenes] = useState(false);
+  const lastSearchRef = useRef<{ query: string; pinned: boolean } | null>(null);
   const [activeRecording, setActiveRecording] = useState<Recording>(recordings[0]);
   const recordingsRef = useRef<HTMLDivElement | null>(null);
   const resultsRef = useRef<HTMLDivElement | null>(null);
@@ -1330,6 +1336,45 @@ export default function App() {
     setScreen("searchPlayback");
   }
 
+  /** 처음 검색은 장면을 10개까지만 가져온다. 더 있을 수 있으면 같은 질문을 이 영상으로 한정해 다시 받는다. */
+  async function loadMoreScenes() {
+    const base = activeResult;
+    const last = lastSearchRef.current;
+    if (!base?.videoId || !last || loadingMoreScenes) return;
+    setLoadingMoreScenes(true);
+    try {
+      const response = await fetch("/api/query", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: last.query,
+          video_id: base.videoId,
+          recording_date: searchAllDates ? undefined : dateKey(selectedYear, selectedMonth, selectedDay),
+          top_k: MORE_SCENES_TOP_K,
+          user_id: userId,
+          time_range: { start_hour: searchStartHour, end_hour: searchEndHour },
+        }),
+      });
+      if (!response.ok) throw new Error(`API ${response.status}`);
+      const payload: ApiQueryResult = await response.json();
+      const [fresh] = await clampResultsToMediaDuration(mapApiResults(payload, recordingItems), recordingItems);
+      const scenes = fresh?.relatedScenes ?? [];
+      // 더 받지 못했으면 기존 목록을 그대로 두고 버튼만 닫는다.
+      const updated: SearchResult = {
+        ...base,
+        relatedScenes: scenes.length > (base.relatedScenes?.length ?? 0) ? scenes : base.relatedScenes,
+        matchedSceneCount: Math.max(scenes.length, base.matchedSceneCount ?? 0),
+        scenesExpanded: true,
+      };
+      setActiveResult(updated);
+      setResults((current) => current.map((item) => (item.id === base.id ? updated : item)));
+    } catch (error) {
+      setApiNotice("장면을 더 불러오지 못했어요. 잠시 후 다시 시도해 주세요.");
+    } finally {
+      setLoadingMoreScenes(false);
+    }
+  }
+
   function selectResult(result: SearchResult) {
     setActiveResult(result);
     setPlaybackRevision((revision) => revision + 1);
@@ -1360,6 +1405,9 @@ export default function App() {
     const sourceForQuery = sourceOverride !== undefined
       ? sourceOverride
       : suggestionSources[nextQuery] === activeSuggestionSource ? activeSuggestionSource : null;
+
+    // 장면 더 보기에서 같은 질문을 다시 보내려고 기억한다. 특정 이벤트에 묶인 질문은 더 보기를 쓰지 않는다.
+    lastSearchRef.current = { query: nextQuery, pinned: sourceForQuery?.source_event_id != null };
 
     // 이전 질문이 끝나 있으면 대화 기록으로 넘기고 새 질문을 이어서 쌓는다.
     const previousVideos = new Set(results.map(r => r.videoId).filter(Boolean));
@@ -1396,7 +1444,7 @@ export default function App() {
             query: nextQuery,
             video_id: videoId || undefined,
             recording_date: followup ? followup.recording_date : searchAllDates ? undefined : dateKey(selectedYear, selectedMonth, selectedDay),
-            top_k: 10,
+            top_k: FIRST_SCENES_TOP_K,
             user_id: userId,
             source_event_id: followup?.source_event_id ?? sourceForQuery?.source_event_id ?? undefined,
             event_start: sourceForQuery?.event_start ?? undefined,
@@ -2186,6 +2234,11 @@ export default function App() {
                                 </button>
                               ))}
                             </div>
+                            {!activeResult.scenesExpanded && !lastSearchRef.current?.pinned && (
+                              <button type="button" className="results-scenes-more" disabled={loadingMoreScenes} onClick={() => void loadMoreScenes()}>
+                                {loadingMoreScenes ? "불러오는 중…" : "장면 더 보기"}
+                              </button>
+                            )}
                           </div>
                         )}
                         <button type="button" className="results-player-expand" onClick={expandPlayer}>

@@ -9,6 +9,9 @@ from pipeline.search.result_grouping import group_results_by_video
 from pipeline.search.scene_answer import build_scene_answer
 from pipeline.search.ambiguous_fallback import is_inferential_question
 
+# 처음 검색은 화면이 10개를 요청하고, '장면 더 보기'에서만 더 큰 값을 보낸다.
+MAX_TOP_K = 50
+
 
 router = APIRouter(tags=["search"])
 
@@ -21,7 +24,7 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
             detail="query가 필요합니다."
         )
 
-    top_k = max(1, min(request.top_k, 10))
+    top_k = max(1, min(request.top_k, MAX_TOP_K))
     started_at = time.perf_counter()
     route_decision = None
     expose_route = os.getenv("QUESTION_ROUTER_EXPOSE_RESULT", "").lower()
