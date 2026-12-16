@@ -224,7 +224,11 @@ def _contextualize_ambiguous_result(
         return result
     scenes = result.get("results") or []
     if scenes and not all(scene.get("match_level") in {"related", "related_event"} for scene in scenes):
-        return result
+        answer = str(result.get("answer") or "")
+        # A confident scene match does not answer a question about mood or
+        # intent when the response only names the scene and its timestamp.
+        if not re.search(r"장면을 찾았어요|근처에서 확인했어요|쯤부터 확인해 보세요", answer):
+            return result
     observations = [
         {"action": scene.get("summary"), "summary": scene.get("summary"),
          "start_time": scene.get("timestamp"), "source_frames": [scene]}
