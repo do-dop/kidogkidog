@@ -1,5 +1,5 @@
 import { CSSProperties, FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "react";
-import { videoTitle } from "./videoTitles";
+import { showInSearchVideoOptions, videoTitle } from "./videoTitles";
 import { selectHighlights } from "./highlightSelection";
 
 import { resolveSearchRecording, playbackOffsets, displayOffsets } from "./searchPlayback";
@@ -1071,7 +1071,8 @@ export default function App() {
     [s3Recordings, measuredSeconds],
   );
   const searchVideoOptions = useMemo(
-    () => Array.from(new Set(recordingItems.map((recording) => recording.videoId).filter(Boolean))) as string[],
+    () => Array.from(new Set(recordingItems.map((recording) => recording.videoId)
+      .filter((videoId): videoId is string => typeof videoId === "string" && showInSearchVideoOptions(videoId)))),
     [recordingItems],
   );
   const selectedDate = dateKey(selectedYear, selectedMonth, selectedDay);

@@ -32,3 +32,7 @@ export function videoTitle(videoId?: string): string {
   if (!videoId) return "영상";
   return titles[videoId] ?? videoId;
 }
+
+export function showInSearchVideoOptions(videoId: string): boolean {
+  return videoId !== "smartbench_0064" && /[가-힣]/.test(videoTitle(videoId));
+}
