@@ -241,7 +241,8 @@ def _contextualize_ambiguous_result(
                 "match_level": "interpretive_context",
                 "used_llm": False,
             }
-        return {**result, "answer": "가까운 장면을 함께 살펴볼까요? 이 장면은 어떠세요?"}
+        # A frame hit without a summary cannot explain an intent or cause.
+        # Try the selected video's observed actions before giving up.
     if not video_id:
         return result
     try:
@@ -261,6 +262,8 @@ def _contextualize_ambiguous_result(
         cards.append(card)
         answer_events.append({**event, "answer_time": card.get("timestamp")})
     if not cards:
+        if selected:
+            return {**result, "answer": build_contextual_answer(query, selected)}
         return {**result, "answer": "영상에서 살펴볼 행동이나 시간대를 골라 주시면 그 구간을 함께 찾아볼게요."}
     return {
         **result,
@@ -878,7 +881,8 @@ def _answer_state_with_llm(query: str, events: list[dict[str, Any]]) -> str | No
             ("system", (
                 "너는 반려동물 영상 검색 서비스의 답변 도우미다. 사용자가 반려동물의 기분이나 상태를 묻는다.\n"
                 "- 아래 '관찰된 모습'만 근거로, 질문에 첫 문장에서 직접 답한다. 예: '전반적으로 편안하고 활기차 보여요.'\n"
-                "- 표정·몸짓·행동에서 읽히는 분위기는 '~해 보여요'처럼 조심스럽게 판단해도 된다. 모른다고 물러서지 않는다.\n"
+                "- 표정·몸짓·행동에서 읽히는 분위기는 '~해 보여요'처럼 조심스럽게 판단한다.\n"
+                "- 걷기나 시선 이동처럼 중립적인 행동만으로 질문한 감정이 없다고 단정하지 않는다. 한 행동이 여러 감정으로 읽힐 수 있으면 그 가능성을 짧게 덧붙인다.\n"
                 "- 둘째 문장에서 그렇게 본 이유를 관찰된 모습 한두 가지로 짧게 든다.\n"
                 "- 관찰된 모습에 없는 일을 지어내지 않는다. 불안·긴장 단서가 섞여 있으면 숨기지 않고 함께 말한다.\n"
                 "- 문장은 '~해 보여요', '~하고 있어요', '~예요'처럼 맞춤법에 맞는 해요체로 끝낸다('보이에요', '관찰되었어요' 같은 표현은 쓰지 않는다).\n"
@@ -912,11 +916,16 @@ def _run_state_query(
         return None
 
     if not events:
-        return {
-            "query": query, "video_id": video_id,
-            "answer": "이 범위에는 분석된 행동 기록이 아직 없어서 기분을 말씀드리기 어려워요.",
-            "results": [], "evidence_items": [], "behavior_events": [], "used_llm": False,
-        }
+        from pipeline.search.state_frame_answer import answer_state_from_frames
+
+        # An indexed video can still contain visible evidence when event
+        # extraction produced no rows. Inspect its frames before stopping.
+        visual_answer = answer_state_from_frames(
+            query, video_id, top_k, recording_date, time_range,
+        )
+        if visual_answer is not None:
+            return visual_answer
+        return None
 
     buckets: dict[str, list[dict[str, Any]]] = {}
     for event in events:

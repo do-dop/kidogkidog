@@ -125,6 +125,18 @@ class InterpretiveQueryTests(unittest.TestCase):
         self.assertEqual(result["query_type"], "interpretive")
         self.assertIn("편안하게 쉬는 모습으로 예상돼요", result["answer"])
 
+    def test_state_question_uses_indexed_frames_when_events_are_missing(self):
+        visual = {"query": "슬퍼 보이는 장면이 있어?", "video_id": "clip",
+                  "answer": "뒤를 바라보는 자세가 슬퍼 보인다고 느껴질 수도 있어요.",
+                  "results": [{"video_id": "clip", "match_level": "frame_context"}],
+                  "evidence_items": [], "behavior_events": [], "used_llm": True,
+                  "query_type": "interpretive"}
+        with patch.object(rag, "get_top_behavior_events", return_value=[]), \
+             patch("pipeline.search.state_frame_answer.answer_state_from_frames", return_value=visual) as frames:
+            result = rag.run_rag_query("슬퍼 보이는 장면이 있어?", video_id="clip")
+        frames.assert_called_once()
+        self.assertEqual(result["answer"], visual["answer"])
+
     def test_answer_times_and_happiness_card_follow_returned_scene(self):
         feeding = event(7, "반려동물이 사료 그릇에 접근하여 먹이를 먹는 모습", "사료 그릇", 44)
         feeding["start_time"] = 12
