@@ -1396,7 +1396,7 @@ export default function App() {
             query: nextQuery,
             video_id: videoId || undefined,
             recording_date: followup ? followup.recording_date : searchAllDates ? undefined : dateKey(selectedYear, selectedMonth, selectedDay),
-            top_k: 3,
+            top_k: 10,
             user_id: userId,
             source_event_id: followup?.source_event_id ?? sourceForQuery?.source_event_id ?? undefined,
             event_start: sourceForQuery?.event_start ?? undefined,
