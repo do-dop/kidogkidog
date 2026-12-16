@@ -195,6 +195,31 @@ class AmbiguousFallbackTests(unittest.TestCase):
         self.assertIn("소파 쪽으로 향하는", result["answer"])
         self.assertEqual(result["query_type"], "interpretive")
 
+    def test_confident_scene_match_still_explains_inferential_question(self):
+        eating = event("반려동물이 사료 그릇에서 먹이를 먹는 모습", "사료 그릇")
+        base = {"answer": "밥 먹는 장면을 찾았어요. 영상 00:39쯤부터 확인해 보세요.",
+                "results": [{"video_id": "video", "timestamp": 39,
+                             "summary": eating["summary"], "match_level": "behavior_event"}],
+                "used_llm": False}
+        card = {"video_id": "video", "s3_key": eating["source_frames"][0]["s3_key"],
+                "timestamp": 12.0, "summary": eating["summary"]}
+        with patch("pipeline.search.rag_chain._run_rag_query", return_value=base), \
+             patch("pipeline.search.rag_chain.verify_uncertain_scene", side_effect=lambda *args: args[2]), \
+             patch("pipeline.search.rag_chain.get_behavior_events", return_value=[eating]), \
+             patch("pipeline.search.rag_chain.event_as_search_result", return_value=card), \
+             patch("pipeline.search.ambiguous_fallback._ask_grounded_model",
+                   return_value="먹이를 먹는 모습이라 차분하게 느껴질 수도 있어요. 00:12 무렵 반려동물이 사료 그릇에서 먹이를 먹는 모습이 보여요."):
+            result = run_rag_query("차분해 보이는 장면이 있어?", video_id="video")
+        self.assertEqual(result["query_type"], "interpretive")
+        self.assertIn("차분하게", result["answer"])
+
+    def test_obstacle_movement_explains_reason_and_direction(self):
+        crossing = event("반려동물이 장애물을 넘어서는 모습")
+        reason = build_contextual_answer("왜 움직이는 것 같아?", [crossing])
+        direction = build_contextual_answer("어디로 가려고 하는 것 같아?", [crossing])
+        self.assertIn("장애물을 넘어 이동하려는 행동", reason)
+        self.assertIn("장애물 너머로 이동", direction)
+
 
 if __name__ == "__main__":
     unittest.main()

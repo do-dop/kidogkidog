@@ -176,12 +176,16 @@ def _grounded_fallback_answer(query: str, events: list[dict[str, Any]]) -> str:
     if re.search(r"어디로|어느\s*쪽|가려고|향하", query):
         if target and re.search(r"걸|이동|향하|다가|접근|가고|가는", evidence):
             return f"{target} 쪽으로 향하는 것으로 예상돼요. {observation}"
+        if re.search(r"넘|건너|뛰어|점프", evidence):
+            return f"장애물 너머로 이동하려는 것으로 예상돼요. {observation}" if re.search(r"장애물|울타리|담|문턱", evidence) else f"뛰어 이동하려는 것으로 예상돼요. {observation}"
         if re.search(r"가만|멈추|머무|서\s*있", evidence):
             return f"한곳에 머무는 모습이 중심이에요. {observation}"
         return f"이동 목적보다는 지금 하는 행동이 두드러져요. {observation}"
     if re.search(r"왜|이유|때문", query):
         if re.search(r"마시|음수", evidence):
             return f"물을 마시려는 행동과 이어진 움직임으로 예상돼요. {observation}"
+        if re.search(r"장애물|울타리|담|문턱", evidence) and re.search(r"넘|건너|뛰어|점프", evidence):
+            return f"장애물을 넘어 이동하려는 행동으로 예상돼요. {observation}"
         if target and re.search(r"걸|이동|향하|다가|접근", evidence):
             return f"{target} 쪽으로 이동하는 행동과 이어진 것으로 예상돼요. {observation}"
         return f"{observation} 이 행동과 연결해 이유를 추정할 수 있어요."
