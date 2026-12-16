@@ -50,6 +50,17 @@ class QualitativeCountQueryTests(unittest.TestCase):
                 self.assertEqual((result["results"][0]["playback_start"],
                                   result["results"][0]["playback_end"]), (start, end))
 
+    def test_distinct_evidence_is_playable_without_claiming_an_exact_total(self):
+        rows = [{"id": i, "video_id": "smartbench_0142", "action": "고개를 듦",
+                 "start_time": t, "end_time": t + 1,
+                 "source_frames": [{"s3_key": f"{i}.jpg", "timestamp": t}]}
+                for i, t in enumerate([11, 11.5, 25])]
+        with patch("pipeline.search.rag_chain.get_behavior_events_for_aggregation", return_value=rows):
+            result = run_rag_query("고양이가 고개를 몇 번 들었어?", video_id="smartbench_0142")
+        self.assertIsNone(result["aggregate_result"])
+        self.assertIn("2개 후보 구간", result["answer"])
+        self.assertEqual([r["event_start"] for r in result["results"]], [11, 25])
+
     def test_clean_water_entry_still_returns_confirmed_intervals(self):
         events = [{"id": i, "video_id": "smartbench_0642", "start_time": t,
                    "end_time": t + 0.1, "action": "반려동물이 물속으로 들어감"}

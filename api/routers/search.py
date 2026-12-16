@@ -56,16 +56,18 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
 
     # 순서 질문의 결과는 같은 영상 안의 단계 목록이다. 영상별 한 장으로 묶으면 단계가 사라진다.
     is_sequence = rag_result.get("query_type") == "sequence"
+    # 집계 구간과 상태 설명의 근거도 같은 영상 안에 여러 개가 있을 수 있다.
+    separate = is_sequence or bool(rag_result.get("aggregate_result")) or rag_result.get("query_type") in {"state", "intervals", "recommendation", "incident"}
     raw_results = rag_result.get("results", [])
-    grouped_results = raw_results if is_sequence else group_results_by_video(raw_results, top_k)
+    grouped_results = raw_results if separate else group_results_by_video(raw_results, top_k)
     raw_evidence = rag_result.get("evidence_items", raw_results)
     grouped_evidence = (
         grouped_results if raw_evidence is raw_results
-        else raw_evidence if is_sequence
+        else raw_evidence if separate
         else group_results_by_video(raw_evidence, top_k)
     )
 
-    if request.user_id:
+    if request.user_id and "video_candidates" not in rag_result:
         result_count = len(grouped_results)
         try:
             insert_search_log(
@@ -84,7 +86,7 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
             print(f"검색 로그 저장 실패: {exc}", flush=True)
 
     answer = rag_result["answer"]
-    if (not is_sequence and grouped_results and not rag_result.get("aggregate_result")
+    if (not separate and grouped_results
             and not rag_result.get("clarification")
             and all(row.get("match_level") in {"behavior_event", "related_event"} for row in grouped_results)):
         answer = build_scene_answer(grouped_results)
@@ -107,6 +109,8 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
         "truncated": rag_result.get("truncated", False),
     }
 
+    if "video_candidates" in rag_result:
+        response["video_candidates"] = rag_result["video_candidates"]
     if route_decision and expose_route in {"1", "true", "yes"}:
         response["question_route"] = route_decision.to_dict()
 

@@ -137,7 +137,8 @@ type ApiQueryResult = {
     question: string;
     options: { label: string; query: string }[];
   } | null;
-  query_type?: "sequence" | "search";
+  query_type?: "sequence" | "search" | "state" | "intervals" | "recommendation" | "incident";
+  video_candidates?: string[];
   sequence_intent?: "timeline" | "first" | "last" | "before" | "after";
   results?: ApiSearchFrame[];
   evidence_items?: ApiQueryResult["results"];
@@ -442,8 +443,8 @@ function mapApiResults(payload: ApiQueryResult, items: Recording[] = []): Search
 
     // Multiple sequence events can cite the same representative frame. Each
     // step still needs its own UI identity so only the selected row is active.
-    const resultId = payload.query_type === "sequence"
-      ? `sequence-${result.video_id ?? "video"}-${result.source_event_id ?? result.frame_id ?? "frame"}-${index}`
+    const resultId = (payload.query_type && payload.query_type !== "search") || payload.aggregate_result
+      ? `${payload.aggregate_result ? "aggregate" : payload.query_type}-${result.video_id ?? "video"}-${result.source_event_id ?? result.frame_id ?? "frame"}-${index}`
       : result.frame_id ?? `api-result-${index}`;
 
     return {
@@ -594,6 +595,9 @@ function searchPlaybackSegments(result: SearchResult, items: Recording[]): Playb
 
 // 행동 기록이나 원본 영상으로 확인한 결과. 점수가 검색어 유사도가 아니라서 유사도처럼 다루지 않는다.
 const MATCH_LABELS: Record<string, string> = {
+  incident_candidate: "사고 후보",
+  recommended_scene: "추천",
+  state_scene: "관찰 장면",
   behavior_event: "행동 기록",
   related_event: "관련 기록",
   verified_video: "영상 확인",
@@ -881,6 +885,7 @@ export default function App() {
   const [behaviorEvents, setBehaviorEvents] = useState<BehaviorEvent[]>([]);
   const [measuredSeconds, setMeasuredSeconds] = useState<Record<string, number>>({});
   const [apiNotice, setApiNotice] = useState("");
+  const [videoChoices, setVideoChoices] = useState<string[] | null>(null);
   const [activeResult, setActiveResult] = useState<SearchResult | null>(null);
   const [playbackRevision, setPlaybackRevision] = useState(0);
   const [activeScene, setActiveScene] = useState<SearchResult | null>(null);
@@ -1259,6 +1264,8 @@ export default function App() {
     ?? (liveRecording ? eventsForRecording(liveRecording, behaviorEvents)[0] : undefined);
 
   const visibleResults = results;
+  const isIncident = visibleResults[0]?.matchLevel === "incident_candidate";
+  const isRecommendation = visibleResults[0]?.matchLevel === "recommended_scene";
   const playbackResult = activeScene ?? activeResult;
   const currentVideoRecordings = recordingItems
     .filter((recording) => recording.videoId && activeRecording.videoId
@@ -1322,7 +1329,7 @@ export default function App() {
     setScreen("chunkPlayback");
   }
 
-  async function runSearch(searchText: string, sourceOverride?: SuggestedQuestion | null) {
+  async function runSearch(searchText: string, sourceOverride?: SuggestedQuestion | null, chosenVideo?: string) {
     const nextQuery = searchText.trim();
     if (!nextQuery) return;
     const sourceForQuery = sourceOverride !== undefined
@@ -1330,15 +1337,18 @@ export default function App() {
       : suggestionSources[nextQuery] === activeSuggestionSource ? activeSuggestionSource : null;
 
     // 이전 질문이 끝나 있으면 대화 기록으로 넘기고 새 질문을 이어서 쌓는다.
+    const previousVideos = new Set(results.map(r => r.videoId).filter(Boolean));
+    const previousVideo = previousVideos.size === 1 ? results[0]?.videoId : undefined;
+    setVideoChoices(null);
     if (submitted && !loading && submittedQuery && (answer || results.length > 0)) {
       setHistory((turns) => [
         ...turns.slice(-19),
-        { id: Date.now(), query: submittedQuery, answer, type: resultQueryType, aggregate: aggregateResult, excluded: excludedEventCount, results },
+        { id: Date.now(), query: submittedQuery, videoChoices, answer, type: resultQueryType, timeline: resultSequenceIntent === "timeline", aggregate: aggregateResult, excluded: excludedEventCount, results },
       ]);
     }
 
     setQuery(""); // 대화처럼 다음 질문을 바로 입력할 수 있게 비운다
-    setSubmittedQuery(nextQuery);
+    setSubmittedQuery(chosenVideo ? videoTitle(chosenVideo) + " · " + nextQuery : nextQuery);
     setSubmitted(true);
     setSearchRunId((id) => id + 1);
     setLoading(true);
@@ -1352,34 +1362,55 @@ export default function App() {
     setActiveSuggestionSource(null);
 
     try {
-      const response = await fetch("/api/query", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          query: nextQuery,
-          video_id: selectedSearchVideoId || undefined,
-          recording_date: searchAllDates ? undefined : dateKey(selectedYear, selectedMonth, selectedDay),
-          top_k: 3,
-          user_id: userId,
-          source_event_id: sourceForQuery?.source_event_id ?? undefined,
-          event_start: sourceForQuery?.event_start ?? undefined,
-          event_end: sourceForQuery?.event_end ?? undefined,
-          time_range: {
-            start_hour: searchStartHour,
-            end_hour: searchEndHour,
-          },
-        }),
-      });
+      const request = async (videoId?: string): Promise<ApiQueryResult> => {
+        const response = await fetch("/api/query", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            query: nextQuery,
+            video_id: videoId || undefined,
+            recording_date: searchAllDates ? undefined : dateKey(selectedYear, selectedMonth, selectedDay),
+            top_k: 3,
+            user_id: userId,
+            source_event_id: sourceForQuery?.source_event_id ?? undefined,
+            event_start: sourceForQuery?.event_start ?? undefined,
+            event_end: sourceForQuery?.event_end ?? undefined,
+            time_range: {
+              start_hour: searchStartHour,
+              end_hour: searchEndHour,
+            },
+          }),
+        });
 
-      if (!response.ok) throw new Error(`API ${response.status}`);
+        if (!response.ok) throw new Error(`API ${response.status}`);
 
-      const payload = (await response.json()) as ApiQueryResult;
+        return response.json();
+      };
+      const genericFollowup = /^(처음|마지막|맨 처음|첫 번째)(에|에는|엔|으로)?\s*(뭐|무엇|행동|장면)/.test(nextQuery);
+      const scope = chosenVideo || selectedSearchVideoId || (genericFollowup ? previousVideo : undefined);
+      let payload = await request(scope);
+      if (!scope && payload.video_candidates) {
+        const choices = payload.video_candidates;
+        const inferred = previousVideo && choices.includes(previousVideo)
+          ? previousVideo : choices.length === 1 ? choices[0] : undefined;
+        if (inferred) {
+          payload = await request(inferred);
+        } else {
+          setVideoChoices(choices.length ? choices : searchVideoOptions);
+          setResultQueryType("search");
+          setAnswer(payload.answer || "어느 영상에서 이어서 볼까요?");
+          return;
+        }
+      }
       const mappedResults = mapApiResults(payload, recordingItems);
       const aggregate = payload.aggregate_result ?? null;
       // 시퀀스와 집계는 점수로 걸러내지 않고 근거 구간을 전부 보여준다.
-      const rankedResults = payload.query_type === "sequence" || aggregate ? mappedResults : pickRelevantResults(mappedResults);
+      const rankedResults = (payload.query_type && payload.query_type !== "search") || aggregate ? mappedResults : pickRelevantResults(mappedResults);
       const nextResults = await clampResultsToMediaDuration(rankedResults, recordingItems);
       setAnswer(nameVideosInAnswer(payload.answer || `${nextQuery}와 관련된 장면을 찾았어요.`, nextResults));
+      if (!scope && payload.query_type === "state" && nextResults.length) {
+        setVideoChoices([...new Set(nextResults.flatMap(r => r.videoId ? [r.videoId] : []))]);
+      }
       setClarification(payload.clarification ?? null);
       setResultQueryType(payload.query_type === "sequence" ? "sequence" : aggregate ? "aggregate" : "search");
       setAggregateResult(aggregate);
@@ -1425,6 +1456,7 @@ export default function App() {
   const appliedFilterCount = (searchAllDates ? 0 : 1) + (selectedSearchVideoId ? 1 : 0) + (timeFilterActive ? 1 : 0);
 
   function newConversation() {
+    setVideoChoices(null);
     setHistory([]);
     setQuery("");
     setSubmitted(false);
@@ -1972,7 +2004,8 @@ export default function App() {
                 {loading ? (
                   <div className="search-results stack">
                     {history.map((turn) => (
-                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult} />
+                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult}
+                        onChoose={loading ? undefined : id => void runSearch(turn.query, null, id)} />
                     ))}
                     {submittedQuery && (
                       <div className="home2-userq" ref={turnRef}><span>{submittedQuery}</span></div>
@@ -1992,7 +2025,8 @@ export default function App() {
                     <div className={showInlinePlayer ? "results-split" : "results-flat"}>
                     <div className="results-main stack">
                     {history.map((turn) => (
-                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult} />
+                      <PastTurn key={turn.id} turn={turn} activeId={activeResult?.id} onOpen={selectResult}
+                        onChoose={loading ? undefined : id => void runSearch(turn.query, null, id)} />
                     ))}
                     {submittedQuery && (
                       <div className="home2-userq" ref={turnRef}><span>{submittedQuery}</span></div>
@@ -2010,6 +2044,7 @@ export default function App() {
                         ) : (
                           <p>{answer}</p>
                         )}
+                        <VideoChoices ids={videoChoices} onChoose={id => void runSearch(submittedQuery, null, id)} />
                         {clarification && (
                           <div className="clarification-flow" aria-label="질문 다시 확인하기">
                             {clarification.options.length > 0 && (
@@ -2050,6 +2085,7 @@ export default function App() {
                           />
                         ) : resultQueryType === "sequence" ? (
                           <SequencePanel
+                            timeline={resultSequenceIntent === "timeline"}
                             answer={answer}
                             question={submittedQuery}
                             results={visibleResults}
@@ -2060,8 +2096,8 @@ export default function App() {
                         ) : (
                           <>
                             <div className="result-header">
-                              <strong>관련 영상 {visibleResults.length}개</strong>
-                              <span>{visibleResults.some((result) => result.matchLevel === "related_event" || result.matchLevel === "related") ? "비슷한 장면 · 세부 조건 미확인" : visibleResults.some((result) => result.matchLevel === "object_label") ? "객체 감지 장면" : visibleResults.every((result) => MATCH_LABELS[result.matchLevel ?? ""]) ? "일치 장면" : "유사도 순"}</span>
+                              <strong>{isIncident ? "사고 장면 후보" : isRecommendation ? "추천 장면" : "관련 장면"} {visibleResults.length}개</strong>
+                              <span>{isIncident ? "행동 기록 기준" : isRecommendation ? "행동 기준 추천" : visibleResults.every(result => result.matchLevel === "state_scene") ? "장면별 행동" : visibleResults.some((result) => result.matchLevel === "related_event" || result.matchLevel === "related") ? "비슷한 장면 · 세부 조건 미확인" : visibleResults.some((result) => result.matchLevel === "object_label") ? "객체 감지 장면" : visibleResults.every((result) => MATCH_LABELS[result.matchLevel ?? ""]) ? "일치 장면" : "유사도 순"}</span>
                             </div>
                             <div className="result-grid">
                               {visibleResults.map((result) => (
@@ -3006,6 +3042,25 @@ function ChunkTimeline({ chunks, activeId, onSelect }: { chunks: Recording[]; ac
   );
 }
 
+function VideoChoices({ ids, onChoose }: { ids: string[] | null; onChoose?: (id: string) => void }) {
+  if (!ids?.length) return null;
+  return (
+    <div className="clarification-options">
+      {ids.length <= 5 ? ids.map(id => (
+        <button key={id} type="button" disabled={!onChoose} onClick={() => onChoose?.(id)}>
+          {videoTitle(id)}
+        </button>
+      )) : (
+        <select aria-label="이어서 검색할 영상" value="" disabled={!onChoose}
+          onChange={event => onChoose?.(event.target.value)}>
+          <option value="" disabled>영상 선택</option>
+          {ids.map(id => <option key={id} value={id}>{videoTitle(id)}</option>)}
+        </select>
+      )}
+    </div>
+  );
+}
+
 type PastTurnData = {
   id: number;
   query: string;
@@ -3013,11 +3068,13 @@ type PastTurnData = {
   type: "sequence" | "search" | "aggregate";
   aggregate: AggregateResult | null;
   excluded: number;
+  timeline: boolean;
+  videoChoices: string[] | null;
   results: SearchResult[];
 };
 
 /** 대화에서 이미 지나간 질문과 그 결과. 카드를 누르면 오른쪽 플레이어가 그 장면으로 바뀐다. */
-function PastTurn({ turn, activeId, onOpen }: { turn: PastTurnData; activeId?: string; onOpen: (result: SearchResult) => void }) {
+function PastTurn({ turn, activeId, onOpen, onChoose }: { turn: PastTurnData; onChoose?: (id: string) => void; activeId?: string; onOpen: (result: SearchResult) => void }) {
   return (
     <div className="home2-turn past">
       <div className="home2-userq"><span>{turn.query}</span></div>
@@ -3027,17 +3084,18 @@ function PastTurn({ turn, activeId, onOpen }: { turn: PastTurnData; activeId?: s
           <div>
             <span>검색 답변</span>
             <p>{turn.answer}</p>
+            <VideoChoices ids={turn.videoChoices} onChoose={onChoose} />
           </div>
         </div>
       )}
       {turn.type === "aggregate" && turn.aggregate ? (
         <AggregatePanel aggregate={turn.aggregate} answer={turn.answer} question={turn.query} results={turn.results} activeId={activeId} onOpen={onOpen} />
       ) : turn.type === "sequence" ? (
-        <SequencePanel answer={turn.answer} question={turn.query} results={turn.results} activeId={activeId} excludedCount={turn.excluded} onOpen={onOpen} />
+        <SequencePanel timeline={turn.timeline} answer={turn.answer} question={turn.query} results={turn.results} activeId={activeId} excludedCount={turn.excluded} onOpen={onOpen} />
       ) : (
         turn.results.length > 0 && (
           <>
-            <div className="result-header"><strong>관련 영상 {turn.results.length}개</strong></div>
+            <div className="result-header"><strong>{turn.results[0]?.matchLevel === "incident_candidate" ? "사고 장면 후보" : "관련 장면"} {turn.results.length}개</strong></div>
             <div className="result-grid">
               {turn.results.map((result) => (
                 <ResultCard key={result.id} result={result} active={result.id === activeId} onOpen={() => onOpen(result)} />
@@ -3052,6 +3110,7 @@ function PastTurn({ turn, activeId, onOpen }: { turn: PastTurnData; activeId?: s
 
 function ResultCard({ result, active = false, onOpen }: { result: SearchResult; active?: boolean; onOpen: () => void }) {
   const score = result.score.toFixed(3);
+  const showBehavior = result.matchLevel === "incident_candidate" || result.matchLevel === "state_scene" || result.matchLevel === "recommended_scene";
 
   return (
     <button className={active ? "result-card active" : "result-card"} onClick={onOpen} aria-pressed={active}>
@@ -3064,9 +3123,9 @@ function ResultCard({ result, active = false, onOpen }: { result: SearchResult; 
         <div className="play-circle"><Icon filled>play_arrow</Icon></div>
       </div>
       <div className="result-body">
-        <strong>{result.note}</strong>
+        <strong>{result.matchLevel === "recommended_scene" && "추천 이유 · "}{showBehavior ? result.summary : result.note}</strong>
         <p>{[result.videoId && videoTitle(result.videoId), result.chunkLabel, result.offsetLabel].filter(Boolean).join(" · ")}</p>
-        <div className="tag-row">{tagList(result.objects)}</div>
+        {showBehavior ? <p>{result.note}</p> : <div className="tag-row">{tagList(result.objects)}</div>}
       </div>
     </button>
   );
@@ -3173,7 +3232,7 @@ function AggregatePanel({
       (result) =>
         result.videoId === interval.video_id &&
         result.eventStart !== undefined &&
-        Math.abs(result.eventStart - interval.start_time) < 0.5,
+        result.eventStart === interval.start_time && result.eventEnd === interval.end_time,
     );
   const playableCount = intervals.filter((interval) => matchResult(interval)).length;
   const range = aggregate.time_range;
@@ -3244,7 +3303,37 @@ function AggregatePanel({
   );
 }
 
+const timelineLabels: [RegExp, string][] = [
+  [/고개.{0,5}(들었|들고|들어|든|듦)/, "고개 들기"],
+  [/물.{0,4}(마시|마셔|마셨|마심)/, "물 마시기"],
+  [/급식기.{0,12}기다/, "급식 기다리기"],
+  [/먹고|먹는|먹었|섭취|식사/, "식사"],
+  [/자동차 아래|차 아래|숨는|숨으|숨어/, "숨기"],
+  [/뒤척|뒹굴/, "뒹굴기"],
+  [/누워|쉬고|휴식/, "휴식"],
+  [/탐색|살피|살펴|둘러/, "주변 살피기"],
+  [/물속.{0,6}들어|입수/, "입수"],
+  [/수영장.{0,8}나[오왔온와]/, "물에서 나오기"],
+  [/몸.{0,4}(털|터는)/, "몸 털기"],
+  [/헤엄|수영하/, "수영"],
+  [/뛰어다|달리|달려/, "달리기"],
+  [/걷|걸어|이동/, "이동"],
+];
+
+function timelinePreview(results: SearchResult[]) {
+  const labels: string[] = [];
+  for (const result of results) {
+    const text = result.summary ?? "";
+    if (/않|아니|못했|불분명|확인하기 어려/.test(text)) continue;
+    const label = timelineLabels.find(([pattern]) => pattern.test(text))?.[1];
+    if (label && label !== labels[labels.length - 1]) labels.push(label);
+    if (labels.length === 5) break;
+  }
+  return labels.length > 1 ? labels.join(" → ") : "아래에서 행동을 시간순으로 확인하세요.";
+}
+
 function SequencePanel({
+  timeline,
   answer,
   question,
   results,
@@ -3257,6 +3346,7 @@ function SequencePanel({
   results: SearchResult[];
   activeId?: string;
   excludedCount: number;
+  timeline: boolean;
   onOpen: (result: SearchResult) => void;
 }) {
   return (
@@ -3273,8 +3363,16 @@ function SequencePanel({
       <div className="seq-summary">
         <div className="seq-summary-title"><Icon filled>auto_awesome</Icon>AI 검색 요약</div>
         {question && <small className="seq-question">질문 · {question}</small>}
-        <p>{answer}</p>
-        <small>확인된 {results.length}개 장면{excludedCount > 0 ? ` · 제외된 ${excludedCount}개 이벤트` : ""}</small>
+        {timeline && results.length > 1 ? (
+          <>
+            <p>{timelinePreview(results)}</p>
+            <details className="seq-full-answer" key={question}>
+              <summary>상세 설명 보기 · 표시된 장면 {results.length}개</summary>
+              <p>{answer}</p>
+              {excludedCount > 0 && <small>제외된 장면 {excludedCount}개</small>}
+            </details>
+          </>
+        ) : <p>{answer}</p>}
       </div>
 
       <SequenceAxis results={results} activeId={activeId} onOpen={onOpen} />

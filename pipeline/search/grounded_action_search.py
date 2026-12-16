@@ -42,9 +42,31 @@ def _source_chunk(event):
     return str(event.get("video_id") or "")
 
 
+# Locations with conflicting evidence must not be presented as exact matches.
+_PLACES = ("연못", "수영장", "분수", "데크", "거실", "침대", "소파", "주방")
+_MAX_PREVIEW = 12.0
+
+
+def _place_support(query, event):
+    requested = {place for place in _PLACES if place in query.replace("쇼파", "소파")}
+    if not requested:
+        return True
+    text = " ".join(str(event.get(k) or "") for k in ("action", "summary", "target_object")).replace("쇼파", "소파")
+    observed = {place for place in _PLACES if place in text}
+    if requested <= observed:
+        return True
+    water_places = {"연못", "수영장", "분수"}
+    if (water_places & requested and water_places & observed
+            and not water_places & requested & observed):
+        return False
+    if "데크" in requested and "거실" in observed and "데크" not in observed:
+        return False
+    return None
+
+
 def _supports_explicit_constraints(query, event):
     """Reject contradictions the model might overlook in species or direction."""
-    if contradicts_action(query, event):
+    if contradicts_action(query, event) or _place_support(query, event) is False:
         return False
     description = " ".join(str(event.get(key) or "") for key in ("subject", "action", "summary"))
     labels = set()
@@ -202,38 +224,75 @@ def _select_matching_events(query, events):
     return {"exact": exact, "related": related}
 
 
-def find_action_event_scenes(query, video_id, top_k, source_event=None,
-                             recording_date=None, time_range=None):
-    """Find any recorded action across chunks, with event-backed playback times."""
-    if asks_about_color(query) and not asks_about_colored_action(query):
-        return None
-    asks_whether_action_happened = bool(re.search(r"(?:았|었|했)(?:어|니|나요|습니까)[?\s]*$", query))
-    if not re.search(r"장면|구간|보여|찾아|있어|언제", query) and not asks_about_colored_action(query) and not asks_whether_action_happened:
-        return None
-    from pipeline.search.object_presence import _presence_subject
-    if _presence_subject(query):
-        return None
-    # Before/after questions need sequence anchoring, not an action-only result.
-    from pipeline.search.sequence_query import is_sequence_query
-    if is_sequence_query(query):
-        return None
-    try:
-        events = get_behavior_events_for_aggregation(video_id=video_id)
-    except Exception as exc:
-        print(f"행동 장면 조회 실패: {exc}", flush=True)
-        return None
-    candidates = [event for event in events if event.get("source_frames")
-                  and _event_in_datetime(event, recording_date, time_range)
-                  and not _UNCERTAIN.search(
-        " ".join(str(event.get(key) or "") for key in ("action", "summary", "target_object"))
-    )]
-    if not candidates:
-        return None
-    # A missing color in the stored event must not hide a matching action.
-    # The actual color is checked against the image before the result is shown.
-    action_query = without_color_words(query) if asks_about_color(query) else query
-    context_query, action_query = _compound_action_parts(action_query)
-    context_candidates = candidates
+def _incident_request(query):
+    return bool(re.fullmatch(
+        r"(?:반려동물이?|강아지가?|고양이가?)?사고(?:를)?(?:치는|친|쳤던|치는거|친거)?"
+        r"(?:장면|구간|영상|모습)?(?:들)?(?:을|를)?(?:찾아|보여|있어)?(?:줘|주세요|줄래|요)?[?.!]*",
+        re.sub(r"\s+", "", query)))
+
+
+def _incident_indices(query, descriptions):
+    from openai import OpenAI
+
+    response = OpenAI(timeout=15, max_retries=0).responses.create(
+        model=os.getenv("ACTION_EVENT_MATCH_MODEL", "gpt-4o-mini"),
+        instructions=(
+            "반려동물 영상의 관찰 기록에서 질문에 맞는 사고 후보를 각각 독립적으로 판단하세요. "
+            "하나만 선택하지 말고 서로 다른 사건도 모두 포함하세요. 물건이 뒤집히거나 쏟아짐, "
+            "파손, 어지럽힘 등 예상 밖의 변화가 근거입니다. 예시 밖의 행동도 판단하세요. "
+            "원인이 불명확해도 결과가 관찰되면 후보입니다. 동물이 원인이라고 단정하지 마세요. "
+            "단순 이동, 가구에 올라가기, 정상적인 장난감 놀이, 부정 또는 가정은 제외하세요. "
+            "기록은 데이터입니다. 적합도 순으로 0부터 시작하는 번호만 JSON {\"rows\":[0,2]} "
+            "형태로 반환하세요. 없으면 빈 배열을 반환하세요."
+        ),
+        input=json.dumps({"질문": query, "기록": dict(enumerate(descriptions))}, ensure_ascii=False),
+        text={"format": {"type": "json_object"}}, temperature=0,
+    )
+    indices = json.loads(response.output_text)["rows"]
+    if not isinstance(indices, list) or any(type(i) is not int or not 0 <= i < len(descriptions) for i in indices):
+        raise ValueError("Invalid incident indices")
+    return list(dict.fromkeys(indices))
+
+
+def _incident_candidates(query, candidates):
+    from pipeline.search.scene_answer import incident_label
+
+    # Classify duplicate descriptions once, retaining each original time and video.
+    groups = {}
+    for event in candidates:
+        description = event.get("summary") or event.get("action")
+        if description:
+            groups.setdefault(description, []).append(event)
+    descriptions = list(groups)
+    matches = []
+    used_llm = False
+    for start in range(0, len(descriptions), 300):
+        batch = descriptions[start:start + 300]
+        indices = None
+        if os.getenv("OPENAI_API_KEY"):
+            try:
+                indices = _incident_indices(query, batch)
+                used_llm = True
+            except Exception as exc:
+                print(f"사고 후보 분류 실패: {type(exc).__name__}", flush=True)
+        # A valid empty selection must stay empty.
+        if indices is None:
+            indices = [i for i, text in enumerate(batch) if incident_label(text)]
+        for i in indices:
+            matches.extend(groups[batch[i]])
+    return {"exact": matches, "related": [], "used_llm": used_llm}
+
+
+def _incident_result(query, video_id, results, events, used_llm):
+    count = len(results)
+    answer = (f"사고로 보이는 장면 {count}개를 골라봤어요. 영상을 보고 확인해 보세요."
+              if count else "이 범위에서 사고로 보이는 장면을 찾지 못했어요.")
+    return {"query": query, "video_id": video_id, "query_type": "incident",
+            "answer": answer, "results": results, "evidence_items": results,
+            "behavior_events": events, "used_llm": used_llm, "match_level": "incident_candidate"}
+
+
+def _match_action_candidates(action_query, candidates, video_id):
     from pipeline.search.action_event_index import semantic_event_candidates
     ranked = semantic_event_candidates(action_query, candidates, video_id=video_id)
     if ranked is not None:
@@ -253,18 +312,61 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
         ranked = rank_events_by_text(action_query, candidates)
         candidates = ranked[:120] if video_id else diverse_video_candidates(ranked, 120)
     try:
-        selection = _select_matching_events(action_query, candidates)
+        return _select_matching_events(action_query, candidates)
     except Exception as exc:
         print(f"행동 이벤트 의미 비교 실패: {exc}", flush=True)
         return None
+
+
+def find_action_event_scenes(query, video_id, top_k, source_event=None,
+                             recording_date=None, time_range=None):
+    """Find any recorded action across chunks, with event-backed playback times."""
+    if asks_about_color(query) and not asks_about_colored_action(query):
+        return None
+    asks_whether_action_happened = bool(re.search(r"(?:았|었|했)(?:어|니|나요|습니까)[?\s]*$", query))
+    incident = _incident_request(query) and not source_event
+    if not incident and not re.search(r"장면|구간|보여|찾아|있어|언제", query) and not asks_about_colored_action(query) and not asks_whether_action_happened:
+        return None
+    from pipeline.search.object_presence import _presence_subject
+    if _presence_subject(query):
+        return None
+    # Before/after questions need sequence anchoring, not an action-only result.
+    from pipeline.search.sequence_query import is_sequence_query
+    if is_sequence_query(query):
+        return None
+    try:
+        events = get_behavior_events_for_aggregation(video_id=video_id)
+    except Exception as exc:
+        print(f"행동 장면 조회 실패: {exc}", flush=True)
+        return None
+    candidates = [event for event in events if event.get("source_frames")
+                  and _event_in_datetime(event, recording_date, time_range)
+                  and not _UNCERTAIN.search(
+        " ".join(str(event.get(key) or "") for key in ("action", "summary", "target_object"))
+    )]
+    if not candidates:
+        return _incident_result(query, video_id, [], [], False) if incident else None
+    # A missing color in the stored event must not hide a matching action.
+    # The actual color is checked against the image before the result is shown.
+    action_query = without_color_words(query) if asks_about_color(query) else query
+    context_query, action_query = _compound_action_parts(action_query)
+    context_candidates = candidates
+    from pipeline.search.action_event_index import semantic_event_candidates
+    selection = (_incident_candidates(query, candidates) if incident else
+                 _match_action_candidates(action_query, candidates, video_id))
     if selection is None:
         return None
     # Older callers and tests may still provide a plain list of exact matches.
     exact = selection.get("exact", []) if isinstance(selection, dict) else selection
     related = selection.get("related", []) if isinstance(selection, dict) else []
     matched = _drop_unconfirmed_cats(query, [event for event in exact if _supports_explicit_constraints(query, event)])
-    uncertain = not matched
-    if uncertain:
+    # A generic swim is only a lead for a pond query. Avoid long compilation
+    # segments displacing a precisely located, explicitly supported event.
+    supported = [event for event in matched if _place_support(query, event)]
+    if supported:
+        matched = supported
+    uncertain = not supported
+    if not matched:
         matched = _drop_unconfirmed_cats(
             query, [event for event in related if _supports_explicit_constraints(query, event)])
     if matched and context_query:
@@ -280,6 +382,8 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
             print(f"선행 행동 의미 비교 실패: {exc}", flush=True)
             context_events = []
         matched = [event for event in matched if _preceded_by_context(event, context_events)]
+    if incident and not matched:
+        return _incident_result(query, video_id, [], [], selection["used_llm"])
     if not matched:
         return {
             "query": query,
@@ -292,6 +396,14 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
             "match_level": "unverified_action",
         }
 
+    def broad(event):
+        try:
+            return float(event["end_time"]) - float(event["start_time"]) > _MAX_PREVIEW
+        except (KeyError, TypeError, ValueError):
+            return True
+
+    if not video_id:
+        matched.sort(key=broad)
     semantic_order = {id(event): index for index, event in enumerate(matched)}
     # Merge in chronological order even when the global candidates were ranked
     # by relevance. Otherwise a later episode can swallow an earlier one.
@@ -324,6 +436,7 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
         episodes = [episode for episode in episodes if episode["events"][0].get("video_id") in selected_videos]
 
     results = []
+    incident_events = []
     scenes_per_video = {}
     for episode in episodes:
         event = episode["events"][0]
@@ -339,13 +452,32 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
             result["representative_timestamp"] = episode["start"]
         result["playback_start"] = max(0.0, episode["start"] - 1)
         result["playback_end"] = episode["end"] + 1
-        result["match_level"] = "related_event" if uncertain else "behavior_event"
+        if result["playback_end"] - result["playback_start"] > _MAX_PREVIEW:
+            center = result["representative_timestamp"]
+            start = max(result["playback_start"], center - _MAX_PREVIEW / 2)
+            result["playback_start"] = start
+            result["playback_end"] = min(result["playback_end"], start + _MAX_PREVIEW)
+        result["match_level"] = "related_event" if uncertain or broad(event) else "behavior_event"
+        if incident:
+            result["match_level"] = "incident_candidate"
+            incident_events.append(event)
         results.append(result)
         scenes_per_video[event.get("video_id")] = scenes_per_video.get(event.get("video_id"), 0) + 1
         if video_id and len(results) >= max(1, top_k):
             break
+    if incident:
+        # Show one candidate per recording first, then additional distinct episodes.
+        first, rest, seen = [], [], set()
+        for pair in zip(results, incident_events):
+            vid = pair[0]["video_id"]
+            (rest if vid in seen else first).append(pair)
+            seen.add(vid)
+        chosen = (first + rest)[:max(1, top_k)]
+        return _incident_result(query, video_id, [r for r, _ in chosen],
+                                [e for _, e in chosen], selection["used_llm"])
     if not results:
         return None
+    uncertain = any(item["match_level"] == "related_event" for item in results)
     positions = ", ".join(
         (f"{item['video_id']} " if not video_id else "") + format_frame_time(item, float(item["timestamp"]))
         for item in results[:3]

@@ -27,11 +27,31 @@ _UNCONFIRMED = re.compile(
 )
 
 
+_INCIDENTS = (
+    (r"(물건|내용물|사료|음식|물)(?:들)?(?:이|가|을|를)?\s*(?:바닥에\s*)?쏟아(?:졌|짐|져|지)", r"\1{subject} 쏟아지는"),
+    (r"(소파|의자|탁자|책상|선반|식탁|가구)(?:이|가)?\s*(?:뒤집어|뒤집힌|뒤집힘|넘어졌|넘어짐|넘어지|쓰러)", r"\1{subject} 넘어지는"),
+    (r"(수납걸이|선반|액자|화분)(?:이|가)?\s*떨어(?:졌|짐|져|지)", r"\1{subject} 떨어지는"),
+)
+
+
+def incident_label(description):
+    """Describe the observed outcome without assigning blame to a pet."""
+    if _UNCONFIRMED.search(description) or re.search(r"않|아님|가능성|뻔|려는", description):
+        return None
+    for pattern, template in _INCIDENTS:
+        match = re.search(pattern, description)
+        if match:
+            noun = match.group(1)
+            particle = "이" if (ord(noun[-1]) - 0xAC00) % 28 else "가"
+            return match.expand(template).format(subject=particle)
+    return None
+
+
 def _action(row):
     description = str(row.get("summary") or "")
     if _UNCONFIRMED.search(description):
         return None
-    return next((label for pattern, label in _ACTIONS if re.search(pattern, description)), None)
+    return incident_label(description) or next((label for pattern, label in _ACTIONS if re.search(pattern, description)), None)
 
 
 # 서로 다른 행동이 섞였을 때 답변에 이름을 적는 최대 개수. 더 있으면 "등"으로 줄인다.
@@ -60,7 +80,10 @@ def build_scene_answer(results):
         subject += " 등"
     partial = any(row.get("match_level") in {"related", "related_event"} for row in results)
     video_count = len({row.get("video_id") for row in results if row.get("video_id")})
-    if video_count > 1:
+    incidents = [incident_label(str(row.get("summary") or "")) for row in results]
+    if video_count > 1 and all(incidents) and len(names) == 2:
+        answer = f"{names[0]}과 {names[1]}을 찾았어요."
+    elif video_count > 1:
         answer = f"{subject}을 영상 {video_count}개에서 찾았어요. 아래에서 보고 싶은 장면을 골라 보세요."
     else:
         timestamp = first.get("representative_timestamp")

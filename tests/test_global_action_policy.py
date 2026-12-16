@@ -34,6 +34,23 @@ def search_with(events, ranked=None):
 
 
 class GlobalActionPolicyTests(TestCase):
+    def test_place_and_duration_constrain_global_hits(self):
+        rows = [event(1, "compilation", action="강아지가 물에서 수영함"),
+                event(2, "pool", action="강아지가 수영장에서 수영함"),
+                event(3, "pond", action="강아지가 연못에서 수영함")]
+        rows[0]["end_time"] = 56
+        with search_with(rows) as search:
+            hit = search.find_action_event_scenes("연못에서 수영하는 장면 보여줘", None, 3)
+            self.assertEqual([r["video_id"] for r in hit["results"]], ["pond"])
+        with search_with(rows[:2]) as search:
+            hit = search.find_action_event_scenes("연못에서 수영하는 장면 보여줘", None, 3)
+            self.assertEqual(hit["match_level"], "related_event")
+            self.assertEqual(len(hit["results"]), 1)
+            row = hit["results"][0]
+            self.assertLessEqual(row["playback_end"] - row["playback_start"], 12)
+            self.assertLessEqual(row["playback_start"], row["timestamp"])
+            self.assertGreater(row["playback_end"], row["timestamp"])
+
     def test_cat_verification_survives_global_candidate_diversity(self):
         puppy = event(1, "long", 0, "반려동물이 사료를 먹음")
         cat = event(2, "cat-video", 10, "반려동물이 사료를 먹음")

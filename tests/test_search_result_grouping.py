@@ -51,6 +51,23 @@ class SearchResultGroupingTests(unittest.TestCase):
         self.assertEqual(payload["results"][0]["matched_scene_count"], 2)
         self.assertEqual([row["frame_id"] for row in payload["results"][0]["related_scenes"]], ["a1", "a2"])
 
+    def test_water_entry_count_has_separately_playable_intervals(self):
+        app = FastAPI()
+        app.include_router(router)
+        events = [{"id": i, "video_id": "pond", "action": "물에 들어감",
+                   "start_time": t, "end_time": t + 2,
+                   "source_frames": [{"s3_key": f"{i}.jpg", "timestamp": t}]}
+                  for i, t in enumerate([2, 20])]
+        with patch("pipeline.search.rag_chain.get_behavior_events_for_aggregation", return_value=events):
+            data = TestClient(app).post("/query", json={
+                "query": "강아지가 물에 몇 번 들어갔어?", "video_id": "pond"
+            }).json()
+        self.assertEqual(data["aggregate_result"]["count"], 2)
+        self.assertEqual([row["event_start"] for row in data["evidence_items"]], [2, 20])
+        for row in data["results"]:
+            self.assertLessEqual(row["playback_start"], row["event_start"])
+            self.assertGreaterEqual(row["playback_end"], row["event_end"])
+
     def test_query_api_keeps_every_step_of_a_sequence_answer(self):
         app = FastAPI()
         app.include_router(router)

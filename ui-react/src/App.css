@@ -2660,6 +2660,13 @@ button {
   border: 1px solid var(--border);
 }
 
+.seq-full-answer summary {
+  cursor: pointer;
+  font-size: 13px;
+  opacity: 0.8;
+  width: fit-content;
+}
+
 .seq-summary-title {
   display: flex;
   align-items: center;

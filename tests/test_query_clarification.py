@@ -15,6 +15,14 @@ from pipeline.search.rag_chain import run_rag_query
 
 
 class QueryClarificationTests(unittest.TestCase):
+    def test_explicit_timeline_bypasses_ambiguous_scene_classifier(self):
+        with patch("pipeline.search.question_understanding.question_clarity", return_value="underspecified") as clarity, \
+             patch("pipeline.search.rag_chain.run_sequence_query", return_value={"query_type": "sequence"}):
+            for query in ("고양이 행동을 시간순으로 알려줘", "처음 행동 알려줘", "처음에 뭐했어?"):
+                self.assertEqual(run_rag_query(query, video_id="cat")["query_type"], "sequence")
+            clarity.assert_not_called()
+        self.assertIn("시점", run_rag_query("그때 뭐 했어?")["clarification"]["question"])
+
     def test_short_front_paw_question_uses_video_event_context(self):
         events = [{"action": "반려동물이 유리문 앞에서 두 앞발을 들어 올림",
                    "target_object": "유리문"}]
@@ -79,6 +87,7 @@ class QueryClarificationTests(unittest.TestCase):
             with self.subTest(question=question):
                 self.assertFalse(needs_scene_clarification(question))
         self.assertTrue(needs_scene_clarification("그거 보여줘"))
+        self.assertTrue(needs_scene_clarification("그걸 다시 보여줘"))
         self.assertTrue(needs_scene_clarification("코코가 하는거 보여줘"))
 
     def test_generic_vague_question_without_video_asks_for_details(self):
