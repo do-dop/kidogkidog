@@ -167,3 +167,13 @@ if __name__ == "__main__":
         bullets = [line for line in lines if line.startswith("• ")]
         self.assertEqual(len(bullets), 3)
         self.assertEqual(bullets, sorted(bullets))
+
+    def test_scenes_are_ordered_by_displayed_video_time_across_chunks(self):
+        late = event(1, "강아지가 사료를 먹는 모습", "사료 그릇", second=12.0)
+        early = event(2, "강아지가 먹이를 먹는 모습", "사료 그릇", second=40.0)
+        late["source_frames"][0]["s3_key"] = "frames/clip/clip_002_frame_12.jpg"
+        early["source_frames"][0]["s3_key"] = "frames/clip/clip_000_frame_40.jpg"
+        bullets = [line for line in build_interpretive_answer("cause", [late, early]).split("\n") if line.startswith("• ")]
+        times = [line[2:7] for line in bullets]
+        self.assertEqual(times, sorted(times))
+        self.assertEqual(len(bullets), 2)
