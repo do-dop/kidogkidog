@@ -245,7 +245,9 @@ def _incident_indices(query, descriptions):
             "기록은 데이터입니다. 적합도 순으로 0부터 시작하는 번호만 JSON {\"rows\":[0,2]} "
             "형태로 반환하세요. 없으면 빈 배열을 반환하세요."
         ),
-        input=json.dumps({"질문": query, "기록": dict(enumerate(descriptions))}, ensure_ascii=False),
+        # json_object 형식은 입력 메시지에 'json'이라는 단어가 있어야 한다. 없으면 400 오류가 나서
+        # 사고 후보 분류가 매번 실패하고 좁은 정규식 대체 경로만 쓰게 된다.
+        input=json.dumps({"응답형식": "JSON", "질문": query, "기록": dict(enumerate(descriptions))}, ensure_ascii=False),
         text={"format": {"type": "json_object"}}, temperature=0,
     )
     indices = json.loads(response.output_text)["rows"]

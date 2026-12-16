@@ -119,3 +119,22 @@ class GroundedActionSearchTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_incident_llm_input_mentions_json_for_json_object_format(monkeypatch):
+    """json_object 형식은 입력에 'json'이 없으면 OpenAI가 400으로 거절한다."""
+    import sys, types
+    from pipeline.search import grounded_action_search as gas
+
+    seen = {}
+
+    class FakeResponses:
+        def create(self, **kwargs):
+            seen.update(kwargs)
+            return types.SimpleNamespace(output_text='{"rows": [0]}')
+
+    fake = types.ModuleType("openai")
+    fake.OpenAI = lambda **kw: types.SimpleNamespace(responses=FakeResponses())
+    monkeypatch.setitem(sys.modules, "openai", fake)
+    assert gas._incident_indices("사고 친 장면 찾아줘", ["소파가 뒤집어졌어요", "물을 마셔요"]) == [0]
+    assert "json" in seen["input"].lower()
