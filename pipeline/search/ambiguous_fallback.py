@@ -59,7 +59,9 @@ def build_contextual_answer(query: str, events: list[dict[str, Any]]) -> str:
     if not events:
         return "어떤 행동을 살펴볼까요? 영상이나 행동을 지정해 주시면 그 장면을 함께 찾아볼게요."
 
-    observations = []
+    observations: list[str] = []
+    descriptions: list[str] = []
+    first_time = ""
     for event in events[:2]:
         description = _description(event)
         if not description:
@@ -69,28 +71,39 @@ def build_contextual_answer(query: str, events: list[dict[str, Any]]) -> str:
         description = re.sub(r"행동을 보이$", "행동을 보이는 모습", description)
         moment = event.get("answer_time", event.get("start_time"))
         try:
-            time = f"{format_event_time(event, float(moment))} 무렵 " if moment is not None else ""
+            time = format_event_time(event, float(moment)) if moment is not None else ""
         except (TypeError, ValueError):
             time = ""
-        observations.append(f"{time}{description}")
+        if not first_time:
+            first_time = time
+        observations.append(f"{time} 무렵 {description}" if time else description)
+        descriptions.append(description)
     if not observations:
         return "영상의 행동을 함께 살펴볼까요? 보고 싶은 장면을 골라 주세요."
-    observed = "영상에는 " + ", ".join(observations) + ("이 보여요. " if observations[-1].endswith("모습") else " 모습이 보여요. ")
+    observed = ", ".join(observations) + ("이 보여요." if descriptions[-1].endswith("모습") else " 모습이 보여요.")
     evidence = " ".join(str(event.get(key) or "") for event in events for key in ("action", "summary", "target_object"))
+    first = observations[0] + ("이 보여요." if descriptions[0].endswith("모습") else " 모습이 보여요.")
 
     if re.search(r"차분|편안|쉬고\s*싶|피곤", query) and _ACTIVE.search(evidence) and not _QUIET.search(evidence):
-        assessment = "활동적인 장면에 가까워 보여요. 이 장면은 어떠세요?"
-    elif re.search(r"목이\s*(?:마르|마른|말라)|갈증", query) and _DRINK.search(evidence):
-        assessment = "물을 마시는 행동을 보면 갈증을 해소하는 중으로 예상돼요. 이 장면은 어떠세요?"
-    elif "기다" in query and "기다" in evidence:
-        assessment = "기다리는 행동이 보여요. 무엇을 기다리는지 살펴볼 장면으로 이 구간은 어떠세요?"
-    elif re.search(r"어디로|가려고|향하", query):
-        target = next((str(event.get("target_object") or "").strip() for event in events
-                       if str(event.get("target_object") or "").strip() not in {"", "없음", "반려동물"}), "")
-        assessment = (f"{target} 쪽으로 향하는 움직임으로 예상돼요. 이 장면은 어떠세요?" if target
-                      else "움직임의 방향을 살펴볼 장면으로 이 구간은 어떠세요?")
-    elif re.search(r"먹고\s*싶|배\s*고프", query) and _FOOD.search(evidence):
-        assessment = "먹이에 관심을 보이는 행동으로 예상돼요. 이 장면은 어떠세요?"
-    else:
-        assessment = "이 영상에서는 이런 행동이 두드러져요. 이 장면은 어떠세요?"
-    return observed + assessment
+        return f"차분한 순간을 묻는다면 활동적인 쪽에 가까워 보여요. {first}"
+    if re.search(r"목이\s*(?:마르|마른|말라)|갈증", query) and _DRINK.search(evidence):
+        return f"{first} 갈증을 해소하려는 움직임으로 예상돼요."
+    if "기다" in query and "기다" in evidence:
+        if len(observations) > 1 and _FOOD.search(evidence):
+            return f"{observed} 먹이를 기다리던 흐름으로 예상돼요."
+        return f"{first} 무엇을 기다리는지 살펴볼 단서가 되는 구간이에요."
+    if re.search(r"어디로|가려고|향하", query):
+        target_index = next((index for index, event in enumerate(events[:len(observations)])
+                             if str(event.get("target_object") or "").strip() not in {"", "없음", "반려동물"}), None)
+        target = str(events[target_index].get("target_object") or "").strip() if target_index is not None else ""
+        target_observation = observations[target_index] if target_index is not None else observations[0]
+        target_evidence = target_observation + ("이 보여요." if descriptions[target_index or 0].endswith("모습") else " 모습이 보여요.")
+        return (f"{target} 쪽으로 향한 것으로 예상돼요. {target_evidence}" if target
+                else f"움직임의 방향을 살펴보려면 {first_time or '이 구간'}부터 확인해 보세요. {first}")
+    if re.search(r"먹고\s*싶|배\s*고프", query) and _FOOD.search(evidence):
+        return f"먹이에 관심을 보이는 행동으로 예상돼요. {first}"
+    if re.search(r"이유|왜|때문", query) and "기다" in evidence:
+        return f"{observed} 잠시 머무른 모습은 기다리는 행동과 이어진 것으로 예상돼요."
+    if _FOOD.search(evidence):
+        return f"먹이를 기다리거나 먹는 흐름이 중심이에요. {observed}"
+    return f"{first} 질문하신 상태를 살펴볼 참고 구간으로 골랐어요."
