@@ -6,6 +6,8 @@ import json
 import os
 from typing import Any
 
+from pipeline.search.state_answer_tone import qualify_emotion_answer
+
 
 def answer_state_from_frames(
     query: str,
@@ -67,7 +69,7 @@ def answer_state_from_frames(
         answer = json.loads(response.output_text).get("answer")
         if not isinstance(answer, str) or not 8 <= len(answer.strip()) <= 300:
             return None
-        answer = answer.strip()
+        answer = qualify_emotion_answer(query, answer.strip())
         if not answer.endswith(("요.", "예요.")):
             return None
         results = [{**frame, "score": 0.0, "match_level": "frame_context"}

@@ -159,13 +159,24 @@ class AmbiguousFallbackTests(unittest.TestCase):
         self.assertIn("물속으로 들어가는 행동", answer)
         self.assertNotIn("물을 마시는 모습", answer)
 
-    def test_direct_model_answer_does_not_need_scene_suggestion(self):
+    def test_destination_answer_uses_observed_target_without_model_motive(self):
         walking = {**event("반려동물이 소파 쪽으로 이동함", "소파"),
                    "summary": "반려동물이 소파 쪽으로 걸어가고 있어요"}
         with patch("pipeline.search.ambiguous_fallback._ask_grounded_model",
-                   return_value="소파 쪽으로 향하는 것 같아요. 반려동물이 소파 쪽으로 걸어가고 있어요."):
+                   return_value="소파에서 쉬고 싶어 집 밖으로 나가는 것 같아요.") as model:
             answer = build_contextual_answer("어디로 가려고 하는 것 같아?", [walking])
-        self.assertTrue(answer.startswith("소파 쪽으로 향하는 것 같아요"))
+        model.assert_not_called()
+        self.assertTrue(answer.startswith("소파 쪽으로 향하는 것으로 예상돼요"))
+        self.assertNotIn("집 밖", answer)
+
+    def test_stopping_reason_connects_eating_and_looking_when_both_observed(self):
+        eating = {**event("고양이가 그릇에서 먹음", "먹이 그릇"),
+                  "summary": "고양이가 그릇에 고개를 숙여 먹고 있어요"}
+        looking = {**event("고양이가 그릇에서 고개를 듦", "고개"),
+                   "summary": "고양이가 그릇에서 고개를 든 채 주변을 바라봐요"}
+        answer = build_contextual_answer("멈춰 선 이유는 뭐라고 생각해?", [eating, looking])
+        self.assertIn("먹던 행동을 잠시 멈추고 주변을 살피는 것으로 예상돼요", answer)
+        self.assertIn("주변을 바라봐요", answer)
 
     def test_scene_without_summary_uses_selected_video_events(self):
         walking = {**event("반려동물이 소파 쪽으로 이동함", "소파"),

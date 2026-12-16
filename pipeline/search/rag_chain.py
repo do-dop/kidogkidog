@@ -37,6 +37,7 @@ from pipeline.search.ambiguous_fallback import (
     choose_context_events,
     is_inferential_question,
 )
+from pipeline.search.state_answer_tone import qualify_emotion_answer
 from pipeline.storage.capture_time import trusted_capture_time
 
 SEQUENCE_MIN_RESULTS = 10
@@ -950,7 +951,7 @@ def _run_state_query(
 
     llm_answer = _answer_state_with_llm(query, events)
     if llm_answer:
-        answer = llm_answer
+        answer = qualify_emotion_answer(query, llm_answer)
 
     chosen = sorted(chosen, key=lambda e: float(e.get("interestingness") or 0.0), reverse=True)
     evidence, matched = [], []
