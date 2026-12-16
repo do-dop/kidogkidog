@@ -42,11 +42,11 @@ class InterpretiveQueryTests(unittest.TestCase):
             happiness = rag.run_rag_query("영상 속 반려동물이 가장 행복해 보이는 순간은 언제야?", video_id="clip")
 
         self.assertIn("사료 그릇에 접근하여 먹이를 먹는 모습", hunger["answer"])
-        self.assertIn("00:10 무렵", hunger["answer"])
+        self.assertIn("• 00:10 사료 그릇에 접근하여 먹이를 먹는 모습", hunger["answer"])
         self.assertIn("배고픔과 관련된 단서", hunger["answer"])
         self.assertIn("배가 고팠을 가능성이 있어 보여요", hunger["answer"])
         self.assertNotIn("찾지 못했", hunger["answer"])
-        self.assertIn("사료 그릇에 관심을 두고", cause["answer"])
+        self.assertIn("사료 그릇에 다가가 먹이를 먹으려고 한 것으로 보여요", cause["answer"])
         self.assertIn("먹이를 먹으려는 움직임으로 예상돼요", intent["answer"])
         self.assertIn("행복해 보이는 순간의 후보로 예상돼요", happiness["answer"])
         for result in (hunger, cause, intent, happiness):
@@ -145,7 +145,7 @@ class InterpretiveQueryTests(unittest.TestCase):
         missing_frame["source_frames"] = []
         with patch.object(rag, "get_behavior_events", return_value=[waiting, feeding, missing_frame]):
             result = rag.run_rag_query("영상 속 반려동물이 가장 행복해 보이는 순간은 언제야?", video_id="clip")
-        self.assertIn("00:44 무렵 사료 그릇에 접근하여 먹이를 먹는 모습", result["answer"])
+        self.assertIn("• 00:44 사료 그릇에 접근하여 먹이를 먹는 모습", result["answer"])
         self.assertNotIn("주변을 탐색", result["answer"])
         self.assertEqual(result["results"][0]["timestamp"], 44)
         self.assertEqual(len(result["results"]), 2)
@@ -155,3 +155,15 @@ class InterpretiveQueryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_answer_leads_with_conclusion_and_lists_scenes_in_time_order(self):
+        events = [event(1, "강아지가 사료를 먹는 모습", "사료 그릇", second=370.0),
+                  event(2, "강아지가 먹이를 먹는 모습", "사료 그릇", second=130.0),
+                  event(3, "강아지가 먹이를 먹는 모습", "사료 그릇", second=240.0)]
+        answer = build_interpretive_answer("cause", events)
+        lines = answer.split("\n")
+        self.assertIn("먹으려고 한 것으로 보여요", lines[0])
+        bullets = [line for line in lines if line.startswith("• ")]
+        self.assertEqual(len(bullets), 3)
+        self.assertEqual(bullets, sorted(bullets))

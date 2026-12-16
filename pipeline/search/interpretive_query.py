@@ -79,18 +79,20 @@ def build_interpretive_answer(kind: str, events: list[dict[str, Any]]) -> str:
             "영상의 행동 분석 정보가 준비되면 관찰된 장면을 바탕으로 설명해드릴게요."
         )
 
-    actions = []
+    scenes = []
     for event in events[:3]:
         action = _description(event)
         if not action:
             continue
         moment = event.get("answer_time", event.get("start_time"))
         try:
-            time_label = f"{format_event_time(event, float(moment))} 무렵 " if moment is not None else ""
+            time_label = format_event_time(event, float(moment)) if moment is not None else ""
+            order = float(moment) if moment is not None else float("inf")
         except (TypeError, ValueError):
-            time_label = ""
-        actions.append(f"{time_label}{action if action.endswith('모습') else action + ' 모습'}")
-    observed = "영상에는 " + ", ".join(actions) + "이 보여요. "
+            time_label, order = "", float("inf")
+        scenes.append((order, f"{time_label} {action if action.endswith('모습') else action + ' 모습'}".strip()))
+    # 시간순으로 한 줄씩 보여 줘서 읽기 쉽게 한다.
+    observed = "\n\n영상에서 확인된 장면이에요.\n" + "\n".join(f"• {text}" for _, text in sorted(scenes))
     evidence = " ".join(str(event.get(key) or "") for event in events for key in ("action", "summary", "target_object"))
     food_noun = bool(re.search(r"사료|먹이|음식|밥|간식|급식", evidence))
     drinking = bool(re.search(r"물(?:을|그릇)?\s*(?:마시|먹)|음수", evidence))
@@ -148,10 +150,13 @@ def build_interpretive_answer(kind: str, events: list[dict[str, Any]]) -> str:
     else:
         if drinking:
             assessment = "물을 마시기 위한 움직임으로 예상돼요."
+        elif food:
+            where = f"{target}에 " if target else ""
+            assessment = f"{where}다가가 먹이를 먹으려고 한 것으로 보여요."
         elif obstacle:
             assessment = "장애물을 넘으려는 시도에서 움직임이 이어진 것으로 예상돼요."
         elif target and moving:
             assessment = f"{target}에 관심을 두고 그쪽으로 움직인 것으로 예상돼요."
         else:
             assessment = "영상에서 보이는 행동과 연결된 움직임으로 예상돼요."
-    return observed + assessment
+    return assessment + observed
