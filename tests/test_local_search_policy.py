@@ -24,7 +24,7 @@ class LocalSearchPolicyTests(unittest.TestCase):
         result = {"query_type": "search", "results": [
             {"video_id": "video", "timestamp": 2, "summary": "젖을 먹음", "match_level": "related_event"}]}
         updated = apply_search_policy(result, "어미 젖을 먹는 장면", 3)
-        self.assertIn("세부 조건까지는 확인하지 못했어요", updated["answer"])
+        self.assertIn("이 장면은 어떠세요?", updated["answer"])
 
     def test_sequence_and_aggregate_evidence_are_not_reordered(self):
         for result in ({"query_type": "sequence", "results": [{"id": 1}, {"id": 2}]},

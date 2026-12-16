@@ -157,9 +157,9 @@ def build_scene_clarification(query: str, events: list[dict[str, Any]]) -> dict[
     options = [{"label": text, "query": text} for _, text in ranked]
     if len(options) == 1:
         scene = options[0]["query"].removesuffix(" 장면 보여줘")
-        prompt = f"{scene} 장면을 말씀하신 건가요?"
+        prompt = f"{scene} 장면을 먼저 살펴볼까요?"
     elif options:
-        prompt = "혹시 아래 장면 중 하나를 말씀하신 건가요? 선택하거나 직접 설명해 주세요."
+        prompt = "영상에서 살펴볼 만한 장면을 골랐어요. 이 장면들은 어떠세요?"
     else:
         prompt = "어떤 장면을 찾고 싶으신가요? 행동이나 장소를 조금 더 알려 주세요."
     return {"question": prompt, "options": options}

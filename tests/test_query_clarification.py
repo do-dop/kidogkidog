@@ -64,7 +64,7 @@ class QueryClarificationTests(unittest.TestCase):
             result = run_rag_query("코코가 하는거 보여줘", video_id="example_video")
         model.assert_not_called()
         self.assertNotIn("이해하지 못했어요", result["answer"])
-        self.assertIn("말씀하신 건가요", result["answer"])
+        self.assertIn("이 장면들은 어떠세요?", result["answer"])
         self.assertEqual(len(result["clarification"]["options"]), 2)
         self.assertEqual(result["results"], [])
 

@@ -356,7 +356,7 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
         "query": query,
         "video_id": video_id,
         "answer": (
-            f"관련 행동 기록은 {positions} 근처에 있지만 질문의 세부 조건까지는 확인하지 못했어요."
+            f"{positions} 무렵의 행동을 참고 장면으로 골랐어요. 이 장면은 어떠세요?"
             if uncertain else f"질문한 행동은 {positions} 근처에서 확인할 수 있어요."
         ),
         "results": results,

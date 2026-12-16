@@ -32,6 +32,11 @@ from pipeline.search.interpretive_query import (
     interpretive_question_kind,
     select_context_events,
 )
+from pipeline.search.ambiguous_fallback import (
+    build_contextual_answer,
+    choose_context_events,
+    is_inferential_question,
+)
 from pipeline.storage.capture_time import trusted_capture_time
 
 SEQUENCE_MIN_RESULTS = 10
@@ -172,10 +177,11 @@ def run_rag_query(
     from pipeline.search.query_clarification import needs_scene_clarification
     from pipeline.search.question_understanding import question_clarity
 
+    inferential = is_inferential_question(query)
     if classify_with_rules(query).question_type != QuestionType.AGGREGATE:
-        if needs_scene_clarification(query):
+        if needs_scene_clarification(query) and not inferential:
             return _clarify_scene_query(query, video_id, recording_date, time_range)
-        clarity = question_clarity(query.strip())
+        clarity = question_clarity(query.strip()) if not inferential else "clear"
         if clarity == "underspecified":
             return _clarify_scene_query(query, video_id, recording_date, time_range)
         if clarity == "unintelligible":
@@ -199,9 +205,73 @@ def run_rag_query(
         event_end=event_end,
     )
     if not color_query:
-        return verify_uncertain_scene(query, video_id, result, top_k)
+        result = verify_uncertain_scene(query, video_id, result, top_k)
+        return _contextualize_ambiguous_result(query, video_id, recording_date, time_range, result) if inferential else result
     result = include_explicit_color_events(query, result, video_id, recording_date, time_range)
     return verify_color_results(query, result, top_k)
+
+
+def _contextualize_ambiguous_result(
+    query: str,
+    video_id: str | None,
+    recording_date: str | None,
+    time_range: dict[str, int] | None,
+    result: dict[str, Any],
+) -> dict[str, Any]:
+    """Offer observed actions when search has only weak evidence or no hit."""
+    if result.get("clarification") or result.get("aggregate_result") is not None:
+        return result
+    scenes = result.get("results") or []
+    if scenes and not all(scene.get("match_level") in {"related", "related_event"} for scene in scenes):
+        return result
+    if scenes:
+        observations = [
+            {"action": scene.get("summary"), "summary": scene.get("summary"),
+             "start_time": scene.get("timestamp"), "source_frames": [scene]}
+            for scene in scenes if scene.get("summary")
+        ]
+        if observations:
+            context_scenes = [{**scene, "match_level": "interpretive_context"} for scene in scenes]
+            return {
+                **result,
+                "answer": build_contextual_answer(query, observations),
+                "results": context_scenes,
+                "evidence_items": context_scenes,
+                "query_type": "interpretive",
+                "match_level": "interpretive_context",
+                "used_llm": False,
+            }
+        return {**result, "answer": "가까운 장면을 함께 살펴볼까요? 이 장면은 어떠세요?"}
+    if not video_id:
+        return result
+    try:
+        events = _filter_events_by_datetime(
+            get_behavior_events(video_id=video_id, limit=300), recording_date, time_range,
+        )
+    except Exception as exc:
+        print(f"모호한 질문의 참고 행동 조회 실패: {exc}", flush=True)
+        return result
+    selected = choose_context_events(query, events)
+    cards, answer_events = [], []
+    for event in selected:
+        card = event_as_search_result(event, float(event.get("confidence") or 0.5))
+        if not card or not card.get("s3_key"):
+            continue
+        card["match_level"] = "interpretive_context"
+        cards.append(card)
+        answer_events.append({**event, "answer_time": card.get("timestamp")})
+    if not cards:
+        return {**result, "answer": "영상에서 살펴볼 행동이나 시간대를 골라 주시면 그 구간을 함께 찾아볼게요."}
+    return {
+        **result,
+        "answer": build_contextual_answer(query, answer_events),
+        "results": cards,
+        "evidence_items": cards,
+        "behavior_events": answer_events,
+        "query_type": "interpretive",
+        "match_level": "interpretive_context",
+        "used_llm": False,
+    }
 
 
 def _run_interpretive_query(
@@ -313,7 +383,7 @@ def _run_rag_query(
 
     from pipeline.search.query_clarification import needs_scene_clarification
 
-    if needs_scene_clarification(query):
+    if needs_scene_clarification(query) and not is_inferential_question(query):
         return _clarify_scene_query(query, video_id, recording_date, time_range)
 
     gate_scene_result = _run_gate_climb_scene_query(

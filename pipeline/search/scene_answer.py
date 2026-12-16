@@ -52,7 +52,7 @@ def _scene_names(results):
 
 def build_scene_answer(results):
     if not results:
-        return "찾으시는 장면을 아직 확인하지 못했어요. 다른 행동이나 시간대로 찾아보세요."
+        return "살펴보고 싶은 행동이나 시간대를 골라 주시면 그 구간을 함께 찾아볼게요."
     first = results[0]
     names = _scene_names(results)
     subject = ", ".join(names[:_NAMED_ACTIONS]) or "관련 장면"
@@ -70,7 +70,8 @@ def build_scene_answer(results):
         minute, second = divmod(whole, 60)
         moment = f"{minute:02d}:{second:02d}"
         location = f"영상 {moment}쯤부터"
-        answer = f"{subject}을 찾았어요. {location} 확인해 보세요."
+        answer = (f"가까운 장면으로 {subject}이 보여요. {location} 살펴보세요." if partial
+                  else f"{subject}을 찾았어요. {location} 확인해 보세요.")
     if partial:
-        answer += " 다만 질문의 세부 조건까지는 확인하지 못했어요. 비슷한 장면으로 참고해 주세요."
+        answer += " 이 장면은 어떠세요?"
     return answer

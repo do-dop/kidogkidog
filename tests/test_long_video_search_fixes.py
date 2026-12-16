@@ -99,7 +99,7 @@ class LongVideoSearchFixes(unittest.TestCase):
                 "강아지가 어미 젖을 먹는 장면 보여줘", "long", 5)
         self.assertEqual(result["match_level"], "related_event")
         self.assertEqual(result["results"][0]["source_event_id"], 1)
-        self.assertIn("세부 조건까지는 확인하지 못했어요", result["answer"])
+        self.assertIn("이 장면은 어떠세요?", result["answer"])
 
     def test_default_ui_time_range_still_uses_action_index(self):
         shaking = event(1, 0, 11, 13, "강아지가 몸을 털음")
