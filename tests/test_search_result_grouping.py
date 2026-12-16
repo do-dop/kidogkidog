@@ -69,6 +69,23 @@ class SearchResultGroupingTests(unittest.TestCase):
         self.assertEqual([row["frame_id"] for row in payload["evidence_items"]], ["a1", "a2", "a3"])
         self.assertNotIn("related_scenes", payload["results"][0])
 
+    def test_query_api_preserves_inferential_answer_for_matched_event(self):
+        app = FastAPI()
+        app.include_router(router)
+        explanation = "먹이를 기다리는 모습은 차분하게 느껴질 수 있어요."
+        scene = {"video_id": "video_a", "frame_id": "a1", "timestamp": 6,
+                 "score": 0.8, "match_level": "behavior_event",
+                 "summary": "반려동물이 자동 급식기 주변에서 먹이를 기다림"}
+        with patch("pipeline.search.rag_chain.run_rag_query", return_value={
+            "answer": explanation, "results": [scene], "evidence_items": [scene],
+            "behavior_events": [], "used_llm": False,
+        }):
+            response = TestClient(app).post("/query", json={
+                "query": "차분해 보이는 장면이 있어?", "video_id": "video_a",
+            })
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["answer"], explanation)
+
 
 if __name__ == "__main__":
     unittest.main()
