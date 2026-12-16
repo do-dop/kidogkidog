@@ -81,3 +81,47 @@ class FollowupTests(unittest.TestCase):
             response = query(QueryRequest(query=self.response["query"]), BackgroundTasks())
         self.assertEqual(response["followups"], [])
         self.assertEqual(response["answer"], "물을 마셔요.")
+
+
+class LlmFollowupTests(FollowupTests):
+    """LLM 후보는 기록에 없는 이벤트·중복·검증 실패 질문을 걸러야 한다."""
+
+    def _llm(self, items):
+        import json
+        from types import SimpleNamespace
+        client = SimpleNamespace(responses=SimpleNamespace(
+            create=lambda **kw: SimpleNamespace(output_text=json.dumps({"questions": items}))))
+        return patch.dict("os.environ", {"OPENAI_API_KEY": "x"}), patch("openai.OpenAI", return_value=client)
+
+    def _run(self, items, rag):
+        env, client = self._llm(items)
+        with env, client, patch("pipeline.search.rag_chain.run_rag_query", side_effect=rag):
+            return build_followups(self.response, None)
+
+    def test_verified_llm_questions_come_first_and_templates_fill_the_rest(self):
+        ok = lambda q, **kw: {"results": [{"video_id": "test-video", "s3_key": "k"}]}
+        items = self._run([{"query": "누워 있기 전엔 뭐 했어?", "event_id": 4},
+                           {"query": "걸어간 건 언제야?", "event_id": 2},
+                           {"query": "없는 장면 보여줘", "event_id": 99},
+                           {"query": "누워 있기 전엔 뭐 했어?", "event_id": 4}], ok)
+        self.assertEqual([i["query"] for i in items[:2]], ["누워 있기 전엔 뭐 했어?", "걸어간 건 언제야?"])
+        self.assertEqual(len(items), 3)
+        self.assertEqual(len({i["query"] for i in items}), 3)
+        self.assertTrue(all(i["video_id"] == "test-video" for i in items))
+
+    def test_unverified_llm_questions_are_dropped(self):
+        empty = lambda q, **kw: {"results": [], "clarification": None}
+        items = self._run([{"query": "누워 있기 전엔 뭐 했어?", "event_id": 4}], empty)
+        self.assertNotIn("누워 있기 전엔 뭐 했어?", [i["query"] for i in items])
+        self.assertEqual(len(items), 3)
+
+    def test_llm_failure_falls_back_to_templates(self):
+        def boom(q, **kw):
+            raise RuntimeError
+        items = self._run([{"query": "누워 있기 전엔 뭐 했어?", "event_id": 4}], boom)
+        self.assertEqual(len(items), 3)
+
+    def test_no_api_key_skips_llm(self):
+        with patch.dict("os.environ", {}, clear=False) as env:
+            env.pop("OPENAI_API_KEY", None)
+            self.assertEqual(len(build_followups(self.response, None)), 3)
