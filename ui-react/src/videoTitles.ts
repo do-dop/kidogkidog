@@ -34,5 +34,6 @@ export function videoTitle(videoId?: string): string {
 }
 
 export function showInSearchVideoOptions(videoId: string): boolean {
+  if (videoId.startsWith("eval_") || videoId === "smartbench_0949_v3") return true;
   return videoId !== "smartbench_0064" && /[가-힣]/.test(videoTitle(videoId));
 }
