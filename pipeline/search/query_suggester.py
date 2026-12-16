@@ -257,7 +257,9 @@ def suggest_query_items(
                 dict(
                     _build_question_item(
                         question=question,
-                        event=_best_event_for_question(question, behavior_events),
+                        # "고양이가 보이는 장면"은 한 이벤트가 아니라 영상 전체에서 찾아야 한다.
+                        event=None if _SPECIES_PRESENCE.search(question)
+                        else _best_event_for_question(question, behavior_events),
                     ),
                     question_source="label fallback",
                     original_event_id=None,
@@ -498,8 +500,12 @@ def _best_event_for_question(question: str, events: list[dict]) -> dict | None:
         return None
 
     # 점수는 공통 키워드(+1) / 문자열 토큰(+0.2)의 합이다.
-    # 0은 현재 계산에서 텍스트 일치가 전혀 없음을 뜻하므로 연결하지 않는다.
-    matched_events = [event for event in events if _question_event_score(question, event) > 0]
+    # 토큰 하나(예: "보이는")만 겹친 정도로는 연결하지 않고, 질문이 고양이나 강아지 한쪽만
+    # 말하면 그 동물로 적힌 이벤트에만 연결한다.
+    matched_events = [
+        event for event in events
+        if _question_event_score(question, event) >= _MIN_LINK_SCORE and _event_fits_species(question, event)
+    ]
     if not matched_events:
         return None
 
@@ -511,6 +517,28 @@ def _best_event_for_question(question: str, events: list[dict]) -> dict | None:
             float(event.get("confidence") or 0.0),
         ),
     )
+
+
+_MIN_LINK_SCORE = 0.4
+_CAT_TEXT = re.compile(r"고양이|냥이|캣|\bcats?\b|kitten", re.I)
+_DOG_TEXT = re.compile(r"강아지|멍멍이|\bdogs?\b|puppy|(?<![가-힣])개(?![가-힣])", re.I)
+_SPECIES_PRESENCE = re.compile(r"(?:고양이|강아지|개|냥이|멍멍이)(?:가|를|는|도)?\s*(?:보이는|나오는|나온)\s*장면")
+
+
+def _species_of(text: str) -> str | None:
+    cat, dog = bool(_CAT_TEXT.search(text)), bool(_DOG_TEXT.search(text))
+    if cat == dog:
+        return None
+    return "cat" if cat else "dog"
+
+
+def _event_fits_species(question: str, event: dict) -> bool:
+    """질문이 한 동물만 말하면 이벤트도 그 동물이어야 한다. 동물이 안 적힌 이벤트는 확인할 수 없으므로 제외한다."""
+    wanted = _species_of(str(question or ""))
+    if wanted is None:
+        return True
+    text = " ".join(str(event.get(key) or "") for key in ("subject", "action", "target_object", "summary"))
+    return _species_of(text) == wanted
 
 
 def _question_event_score(question: str, event: dict) -> float:
