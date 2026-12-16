@@ -351,7 +351,8 @@ def find_action_event_scenes(query, video_id, top_k, source_event=None,
     # A missing color in the stored event must not hide a matching action.
     # The actual color is checked against the image before the result is shown.
     action_query = without_color_words(query) if asks_about_color(query) else query
-    context_query, action_query = _compound_action_parts(action_query)
+    # 사고 질문의 "사고 친"은 "~하고 ~" 복합 질문이 아니다. 나누면 "사"가 선행 행동이 되어 사고 이벤트가 탈락한다.
+    context_query, action_query = (None, action_query) if incident else _compound_action_parts(action_query)
     context_candidates = candidates
     from pipeline.search.action_event_index import semantic_event_candidates
     selection = (_incident_candidates(query, candidates) if incident else

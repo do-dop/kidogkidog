@@ -49,6 +49,17 @@ class GroundedActionSearchTests(unittest.TestCase):
             self.assertFalse(fallback["used_llm"])
             self.assertEqual([r["source_event_id"] for r in fallback["results"]], [1])
 
+    @patch.dict("os.environ", {"OPENAI_API_KEY": "test"})
+    @patch.object(grounded_action_search, "_incident_indices", return_value=[0])
+    def test_spaced_incident_query_is_not_split_into_before_and_after(self, _classify):
+        # "사고 친"을 "~하고 ~"로 나누면 "사"가 선행 행동이 되어 첫 이벤트인 사고가 탈락한다.
+        rows = [event(1, 21, 23, "소파가 뒤집어졌어요", "소파")]
+        with patch.object(grounded_action_search, "get_behavior_events_for_aggregation", return_value=rows):
+            for query in ("사고 친 장면 찾아줘", "강아지가 사고 친 장면 있어?"):
+                result = rag_chain.run_rag_query(query, "video", 3)
+                self.assertEqual(result["query_type"], "incident", query)
+                self.assertEqual([r["source_event_id"] for r in result["results"]], [1], query)
+
     @patch.dict("os.environ", {"OPENAI_API_KEY": ""})
     def test_incidents_across_videos_have_short_grounded_names(self):
         from pipeline.search.scene_answer import build_scene_answer
