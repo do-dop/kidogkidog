@@ -4789,3 +4789,17 @@ html, #root { width: 100%; min-width: 0; }
     grid-template-columns: minmax(0, 1fr) 380px;
   }
 }
+
+.results-scenes-more {
+  margin-top: 10px;
+  padding: 8px 14px;
+  border: 1px solid var(--line, #e7d8c8);
+  border-radius: 999px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.results-scenes-more:hover:not(:disabled) { background: #fbf3ea; }
+.results-scenes-more:disabled { opacity: 0.6; cursor: default; }
