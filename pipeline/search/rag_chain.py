@@ -146,6 +146,56 @@ def _clarify_scene_query(
     return result
 
 
+def _is_mood_comparison(query: str) -> bool:
+    early = re.search(r"앞부분|초반|처음|시작", query)
+    late = re.search(r"뒷부분|후반|마지막|끝", query)
+    mood = re.search(r"기분|감정|분위기|컨디션|상태|달라|변화", query)
+    return bool(early and late and mood)
+
+
+def _run_mood_comparison(
+    query: str, video_id: str, recording_date: str | None,
+    time_range: dict[str, int] | None,
+) -> dict[str, Any]:
+    """Compare observations from the start and end of the selected recording."""
+    try:
+        events = _filter_events_by_datetime(
+            get_behavior_events(video_id=video_id, limit=300), recording_date, time_range,
+        )
+    except Exception as exc:
+        print(f"앞뒤 기분 비교 행동 조회 실패: {type(exc).__name__}", flush=True)
+        events = []
+
+    def position(event: dict[str, Any]) -> float:
+        try:
+            label = format_event_time(event, float(event.get("start_time") or 0))
+            value = 0.0
+            for part in label.split(":"):
+                value = value * 60 + float(part)
+            return value
+        except (TypeError, ValueError):
+            return float("inf")
+
+    ordered = sorted((event for event in events if event.get("action") or event.get("summary")), key=position)
+    chosen = [ordered[0], ordered[-1]] if len(ordered) > 1 else ordered
+    cards = []
+    for event in chosen:
+        card = event_as_search_result(event, float(event.get("confidence") or 0.5))
+        if card and card.get("s3_key"):
+            card["match_level"] = "interpretive_context"
+            cards.append(card)
+    if len(chosen) == 2:
+        from pipeline.search.ambiguous_fallback import build_comparison_answer
+        answer = build_comparison_answer(query, chosen)
+    elif chosen:
+        answer = build_contextual_answer(query, chosen)
+    else:
+        answer = "앞과 뒤의 기분을 비교할 영상 행동이 아직 준비되지 않았어요. 앞부분이나 뒷부분의 장면을 지정해 주시면 그 장면부터 살펴볼게요."
+    return {"query": query, "video_id": video_id, "answer": answer,
+            "results": cards, "evidence_items": cards, "behavior_events": chosen,
+            "used_llm": bool(chosen), "query_type": "comparison"}
+
+
 def run_rag_query(
     query: str,
     video_id: str | None = None,
@@ -164,6 +214,9 @@ def run_rag_query(
             anchor_event_id=source_event_id,
         )
     count_query = classify_with_rules(query).question_type == QuestionType.AGGREGATE
+    if (video_id and not count_query and source_event_id is None and event_start is None
+            and event_end is None and _is_mood_comparison(query)):
+        return _run_mood_comparison(query, video_id, recording_date, time_range)
     interpretation = interpretive_question_kind(query)
     # Explicit whole-video interpretation is distinct from a scene preview.
     if interpretation == "mood" and (not video_id or _query_species(query) or not re.search(r"영상\s*(?:속|전체)", query)):
@@ -190,21 +243,11 @@ def run_rag_query(
             return _recommend_scenes(query, theme, video_id, top_k, recording_date, time_range)
     # 기분·상태를 묻는 질문은 장면 이름이 아니라 모습으로 답해야 한다.
     if is_state_question(query) and not count_query:
-        if video_id and "장면" in query and not _query_species(query):
-            from pipeline.search.state_frame_answer import answer_state_from_frames
-            try:
-                has_events = bool(get_top_behavior_events(video_id=video_id, limit=1))
-            except Exception as exc:
-                print(f"상태 질문 기록 조회 실패: {type(exc).__name__}", flush=True)
-                has_events = None
-            if has_events is False:
-                visual = answer_state_from_frames(query, video_id, top_k, recording_date, time_range)
-                if visual:
-                    return visual
-            state_result = None
-        else:
-            state_result = _run_state_query(query, video_id, top_k, recording_date, time_range)
+        state_result = _run_state_query(query, video_id, top_k, recording_date, time_range)
         if state_result is not None:
+            if video_id and state_result.get("behavior_events"):
+                selected = choose_context_events(query, state_result["behavior_events"])
+                state_result["answer"] = build_contextual_answer(query, selected)
             return state_result
     # Question meaning is assessed before retrieval. An unrelated event must
     # never become an answer just because it has the highest similarity score.
@@ -368,7 +411,7 @@ def _run_interpretive_query(
         answer_events.append({**event, "answer_time": result["timestamp"]})
 
     answer_events = answer_events or selected
-    answer = build_interpretive_answer(kind, answer_events)
+    answer = build_contextual_answer(query, answer_events)
     return {
         **base,
         "answer": answer,

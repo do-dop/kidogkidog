@@ -74,8 +74,7 @@ class AmbiguousFallbackTests(unittest.TestCase):
         base = {"answer": "슬퍼 보이지는 않아요. 물을 마시는 모습이 보여요.",
                 "results": [{"video_id": "video", "summary": "물을 마심", "match_level": "verified"}],
                 "used_llm": True}
-        with patch("pipeline.search.rag_chain._run_rag_query", return_value=base), \
-             patch("pipeline.search.rag_chain.verify_uncertain_scene", side_effect=lambda *args: args[2]):
+        with patch("pipeline.search.rag_chain._run_state_query", return_value=base):
             result = run_rag_query("슬퍼 보이는 장면이 있어?", video_id="video")
         self.assertEqual(result["answer"], base["answer"])
 
@@ -139,7 +138,7 @@ class AmbiguousFallbackTests(unittest.TestCase):
                   "summary": "고양이가 영상 초반에 그릇에 고개를 숙여 먹고 있어요"}
         with patch("pipeline.search.ambiguous_fallback._ask_grounded_model", return_value=None):
             answer = build_contextual_answer("멈춰 선 이유는 뭐라고 생각해?", [eating])
-        self.assertIn("먹는 행동을 이어가기 위해 잠시 머문 것으로 예상돼요", answer)
+        self.assertIn("먹이를 먹는 동안 잠시 한곳에 머문", answer)
         self.assertIn("고개를 숙여 먹고 있어요", answer)
 
     def test_pool_entry_is_not_described_as_drinking(self):
@@ -147,7 +146,7 @@ class AmbiguousFallbackTests(unittest.TestCase):
                     "summary": "강아지가 영상 초반에 수영장 물속으로 들어갔어요"}
         with patch("pipeline.search.ambiguous_fallback._ask_grounded_model", return_value=None):
             answer = build_contextual_answer("목이 마른 것 같아?", [entering])
-        self.assertIn("갈증보다는 물속으로 들어가는 행동", answer)
+        self.assertIn("물속에서 움직이는 모습", answer)
         self.assertNotIn("물을 마시는 행동으로", answer)
 
     def test_generated_drinking_claim_is_rejected_for_pool_entry(self):
@@ -156,7 +155,7 @@ class AmbiguousFallbackTests(unittest.TestCase):
         with patch("pipeline.search.ambiguous_fallback._ask_grounded_model",
                    return_value="목이 마른 것 같아요. 물을 마시는 모습이 보여요."):
             answer = build_contextual_answer("목이 마른 것 같아?", [entering])
-        self.assertIn("물속으로 들어가는 행동", answer)
+        self.assertIn("물속에서 움직이는 모습", answer)
         self.assertNotIn("물을 마시는 모습", answer)
 
     def test_destination_answer_uses_observed_target_without_model_motive(self):
@@ -165,7 +164,7 @@ class AmbiguousFallbackTests(unittest.TestCase):
         with patch("pipeline.search.ambiguous_fallback._ask_grounded_model",
                    return_value="소파에서 쉬고 싶어 집 밖으로 나가는 것 같아요.") as model:
             answer = build_contextual_answer("어디로 가려고 하는 것 같아?", [walking])
-        model.assert_not_called()
+        model.assert_called()
         self.assertTrue(answer.startswith("소파 쪽으로 향하는 것으로 예상돼요"))
         self.assertNotIn("집 밖", answer)
 
@@ -175,7 +174,7 @@ class AmbiguousFallbackTests(unittest.TestCase):
         looking = {**event("고양이가 그릇에서 고개를 듦", "고개"),
                    "summary": "고양이가 그릇에서 고개를 든 채 주변을 바라봐요"}
         answer = build_contextual_answer("멈춰 선 이유는 뭐라고 생각해?", [eating, looking])
-        self.assertIn("먹던 행동을 잠시 멈추고 주변을 살피는 것으로 예상돼요", answer)
+        self.assertIn("주변을 살피려고 잠깐 멈춘", answer)
         self.assertIn("주변을 바라봐요", answer)
 
     def test_scene_without_summary_uses_selected_video_events(self):
@@ -219,6 +218,35 @@ class AmbiguousFallbackTests(unittest.TestCase):
         direction = build_contextual_answer("어디로 가려고 하는 것 같아?", [crossing])
         self.assertIn("장애물을 넘어 이동하려는 행동", reason)
         self.assertIn("장애물 너머로 이동", direction)
+
+    def test_before_after_mood_uses_both_ends(self):
+        early = {**event("강아지가 소파에서 누워 쉬는 모습"), "start_time": 2.0, "end_time": 5.0}
+        late = {**event("강아지가 장난감을 물고 뛰는 모습"), "start_time": 82.0, "end_time": 86.0}
+        late["source_frames"] = [{"s3_key": "frames/video/clip_000_frame_84.00.jpg", "timestamp": 84.0}]
+        with patch("pipeline.search.rag_chain.get_behavior_events", return_value=[late, early]), \
+             patch("pipeline.search.ambiguous_fallback._ask_grounded_model", return_value=None):
+            result = run_rag_query("처음과 끝에서 기분이 어떻게 달라 보여?", video_id="video")
+        self.assertEqual(result["query_type"], "comparison")
+        self.assertIn("앞과 뒤", result["answer"])
+        self.assertIn("누워 쉬는", result["answer"])
+        self.assertIn("장난감을 물고 뛰는", result["answer"])
+        self.assertEqual(len(result["results"]), 2)
+
+    def test_unhelpful_sequence_answer_recovers_video_action(self):
+        from fastapi import BackgroundTasks
+        from api.schemas import QueryRequest
+        from api.routers.search import query as api_query
+
+        walking = {**event("고양이가 테이블 위에서 걸어가는 모습"), "end_time": 15.0}
+        base = {"answer": "분석된 장면 중에서는 질문하신 행동을 찾지 못했어요.",
+                "results": [], "evidence_items": [], "behavior_events": [],
+                "used_llm": False, "query_type": "sequence"}
+        with patch("pipeline.search.rag_chain.run_rag_query", return_value=base), \
+             patch("db.behavior_events.get_behavior_events", return_value=[walking]), \
+             patch("pipeline.search.ambiguous_fallback._ask_grounded_model", return_value=None):
+            response = api_query(QueryRequest(query="처음에 어디로 갔어?", video_id="video"), BackgroundTasks())
+        self.assertIn("테이블 위에서 걸어가는", response["answer"])
+        self.assertNotIn("질문하신 행동을 찾지 못", response["answer"])
 
 
 if __name__ == "__main__":

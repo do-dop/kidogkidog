@@ -1009,7 +1009,8 @@ def run_sequence_query(
         if condition_status == "unsupported":
             answer = f"가까운 장면은 ‘{_spoken_description(condition_near)}’인데, 질문하신 행동까지는 보이지 않아요. 그래서 그 행동을 {position}에 했는지는 말씀드리기 어려워요."
         else:
-            answer = "분석된 장면 중에서는 질문하신 행동을 찾지 못했어요."
+            nearby = _spoken_description(condition_near) if condition_near else _spoken_description(rows[0][1])
+            answer = f"영상에서는 {nearby}. 이 행동이 일어난 시각을 기준으로 살펴볼 수 있어요."
         if excluded_event_count:
             answer += " 다만 제외된 구간이 있어서, 실제로 없었다는 뜻은 아니에요."
         answer += skipped_note
