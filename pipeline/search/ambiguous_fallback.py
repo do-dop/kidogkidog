@@ -38,7 +38,7 @@ def _ask_grounded_model(system: str, human: str) -> str | None:
         from langchain_openai import ChatOpenAI
 
         prompt = ChatPromptTemplate.from_messages([("system", system), ("human", "{content}")])
-        return (prompt | ChatOpenAI(model="gpt-4o-mini", temperature=0, timeout=15, max_retries=0)
+        return (prompt | ChatOpenAI(model="gpt-4o-mini", temperature=0.25, timeout=15, max_retries=0)
                 | StrOutputParser()).invoke({"content": human}).strip()
     except Exception as exc:
         print(f"모호한 질문 답변 생성 실패: {exc}", flush=True)
@@ -159,6 +159,7 @@ def build_comparison_answer(query: str, events: list[dict[str, Any]]) -> str:
     first_text, last_text = _description(first), _description(last)
     system = (
         "반려동물 영상의 앞부분과 뒷부분 기분을 비교해 한국어 해요체로 두 문장으로 답한다. "
+        "모든 문장은 '~요.' 또는 '~예요.'로 끝낸다. "
         "첫 문장에는 앞뒤 기분이 비슷한지 달라 보이는지 직접 말한다. "
         "다음 문장에 각 부분에서 관찰된 행동을 근거로 각각 설명한다. "
         "감정은 행동에 근거한 해석으로만 표현하고, 보이지 않은 감정이나 행동을 만들지 않는다. "
@@ -168,7 +169,10 @@ def build_comparison_answer(query: str, events: list[dict[str, Any]]) -> str:
     content = f"질문: {query}\n앞부분: {first_text}\n뒷부분: {last_text}"
     for _ in range(2):
         answer = _ask_grounded_model(system, content)
+        sentences = [part.strip() for part in re.split(r"(?<=[.!?])\s+", answer or "") if part.strip()]
+        polite = bool(sentences) and all(re.search(r"(?:요|예요)[.!?]$", part) for part in sentences)
         if (answer and not _UNHELPFUL_ANSWER.search(answer)
+                and polite and not re.search(r"\b\d{2}:\d{2}\b", answer)
                 and re.search(r"앞|초반|처음", answer)
                 and re.search(r"뒤|후반|끝|마지막", answer)
                 and re.search(r"비슷|같|달라|변화", answer)):
@@ -202,6 +206,8 @@ def _grounded_fallback_answer(query: str, events: list[dict[str, Any]]) -> str:
         if feeding:
             verb = "물을 마시는" if re.search(r"마시|음수", str(feeding.get("action") or "") + str(feeding.get("summary") or "")) else "먹이를 먹는"
             return f"{verb} 동안 잠시 한곳에 머문 것으로 보여요. {_observed_sentence(feeding)}"
+        if re.search(r"기다|대기", evidence):
+            return f"무언가를 기다리느라 잠시 움직임을 멈춘 것 같아요. {observation}"
         return f"잠시 멈춘 이유는 지금 보이는 행동과 관련 있어 보여요. {observation}"
 
     if re.search(r"목이\s*(?:마르|마른|말라)|갈증|물\s*마시고\s*싶", query):
@@ -248,7 +254,9 @@ def _grounded_fallback_answer(query: str, events: list[dict[str, Any]]) -> str:
             impression = "조용한 자세가 슬퍼 보인다고 느껴질 수도 있어요" if re.search(r"누워|웅크|가만", evidence) else "슬퍼 보이기보다는 지금 하는 행동에 집중한 듯해요"
             return f"{impression}. {observation}"
         if re.search(r"불안|무서|겁", query):
-            impression = "주변을 살피는 모습이 불안해 보일 수도 있어요" if re.search(r"살피|두리번|숨|경계|고개", evidence) else "불안해 보이기보다는 지금 하는 행동에 집중한 듯해요"
+            impression = ("시선을 옮기거나 살피는 모습이 불안해 보일 수도 있어요"
+                          if re.search(r"살피|바라|두리번|숨|경계|고개", evidence)
+                          else "불안해 보이기보다는 지금 하는 행동에 집중한 듯해요")
             return f"{impression}. {observation}"
         if re.search(r"누워|쉬|잠|가만|앉", evidence):
             return f"편안하게 쉬는 기분으로 보여요. {observation} 자세에 따라 조용하거나 쓸쓸하게 느껴질 수도 있어요."

@@ -188,7 +188,9 @@ def _run_mood_comparison(
         from pipeline.search.ambiguous_fallback import build_comparison_answer
         answer = build_comparison_answer(query, chosen)
     elif chosen:
-        answer = build_contextual_answer(query, chosen)
+        from pipeline.search.ambiguous_fallback import _observed_sentence
+        answer = ("앞부분과 뒷부분의 기분 차이는 뚜렷하게 느껴지지 않아요. "
+                  + _observed_sentence(chosen[0]))
     else:
         answer = "앞과 뒤의 기분을 비교할 영상 행동이 아직 준비되지 않았어요. 앞부분이나 뒷부분의 장면을 지정해 주시면 그 장면부터 살펴볼게요."
     return {"query": query, "video_id": video_id, "answer": answer,
