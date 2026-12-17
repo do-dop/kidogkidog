@@ -2090,7 +2090,7 @@ export default function App() {
                       <strong>AI가 영상을 검색하고 있어요</strong>
                       <p>선택한 영상과 시간대에서 비슷한 장면을 찾는 중입니다.</p>
                       {slowSearch && (
-                        <p className="slow-hint">서버가 쉬고 있다가 깨어나는 중이라 처음 한 번은 오래 걸릴 수 있어요. 잠시만 기다려 주세요.</p>
+                        <p className="slow-hint">잠시만 기다려 주세요.</p>
                       )}
                     </div>
                   </div>
