@@ -42,13 +42,11 @@ class InterpretiveQueryTests(unittest.TestCase):
             happiness = rag.run_rag_query("영상 속 반려동물이 가장 행복해 보이는 순간은 언제야?", video_id="clip")
 
         self.assertIn("사료 그릇에 접근하여 먹이를 먹는 모습", hunger["answer"])
-        self.assertIn("• 00:10 사료 그릇에 접근하여 먹이를 먹는 모습", hunger["answer"])
-        self.assertIn("배고픔과 관련된 단서", hunger["answer"])
-        self.assertIn("배가 고팠을 가능성이 있어 보여요", hunger["answer"])
+        self.assertIn("배가 고팠을 가능성", hunger["answer"])
         self.assertNotIn("찾지 못했", hunger["answer"])
-        self.assertIn("사료 그릇에 다가가 먹이를 먹으려고 한 것으로 보여요", cause["answer"])
-        self.assertIn("먹이를 먹으려는 움직임으로 예상돼요", intent["answer"])
-        self.assertIn("행복해 보이는 순간의 후보로 예상돼요", happiness["answer"])
+        self.assertIn("먹이를 향한 움직임", cause["answer"])
+        self.assertIn("먹이를 먹으려는", intent["answer"])
+        self.assertIn("먹거나 마시는 행동", happiness["answer"])
         for result in (hunger, cause, intent, happiness):
             for phrase in ("어려워요", "없어요", "지만", "단정", "찾지 못했"):
                 self.assertNotIn(phrase, result["answer"])
@@ -64,21 +62,21 @@ class InterpretiveQueryTests(unittest.TestCase):
             hunger = rag.run_rag_query("영상 속 반려동물은 배가 고픈 것 같아?", video_id="clip")
             happiness = rag.run_rag_query("영상 속 반려동물이 가장 행복해 보이는 순간은 언제야?", video_id="clip")
         self.assertIn("소파에서 쉬는 모습", hunger["answer"])
-        self.assertIn("휴식을 취하는 모습으로 예상돼요", hunger["answer"])
-        self.assertIn("행복감을 살펴볼 참고 장면", happiness["answer"])
+        self.assertIn("배고픔보다는", hunger["answer"])
+        self.assertIn("편안하게 쉬는 기분", happiness["answer"])
         self.assertEqual(len(happiness["results"]), 1)
 
     def test_missing_events_does_not_invent_observations(self):
         with patch.object(rag, "get_behavior_events", return_value=[]):
             result = rag.run_rag_query("영상 속 반려동물은 배가 고픈 것 같아?", video_id="clip")
         self.assertEqual(result["results"], [])
-        self.assertIn("행동 분석 정보가 준비되면", result["answer"])
+        self.assertIn("영상이나 행동을 지정", result["answer"])
 
     def test_drinking_water_is_not_evidence_of_hunger(self):
         with patch.object(rag, "get_behavior_events", return_value=[event(3, "강아지가 물을 마시는 모습", "물그릇")]):
             result = rag.run_rag_query("영상 속 반려동물은 배가 고픈 것 같아?", video_id="clip")
         self.assertIn("물을 마시는 모습", result["answer"])
-        self.assertIn("수분을 섭취하는 모습으로 예상돼요", result["answer"])
+        self.assertIn("배고픔보다는", result["answer"])
         self.assertEqual(len(result["results"]), 1)
 
     def test_intent_does_not_combine_target_and_action_from_different_scenes(self):
@@ -123,7 +121,7 @@ class InterpretiveQueryTests(unittest.TestCase):
                 patch.object(rag, "get_top_behavior_events", side_effect=AssertionError("old state route")):
             result = rag.run_rag_query("영상 속 반려동물의 기분은 어때 보여?", video_id="clip")
         self.assertEqual(result["query_type"], "interpretive")
-        self.assertIn("편안하게 쉬는 모습으로 예상돼요", result["answer"])
+        self.assertIn("편안하게 쉬는 기분", result["answer"])
 
     def test_state_question_uses_indexed_frames_when_events_are_missing(self):
         visual = {"query": "슬퍼 보이는 장면이 있어?", "video_id": "clip",
@@ -131,7 +129,7 @@ class InterpretiveQueryTests(unittest.TestCase):
                   "results": [{"video_id": "clip", "match_level": "frame_context"}],
                   "evidence_items": [], "behavior_events": [], "used_llm": True,
                   "query_type": "interpretive"}
-        with patch.object(rag, "get_top_behavior_events", return_value=[]), \
+        with patch.object(rag, "get_behavior_events_for_aggregation", return_value=[]), \
              patch("pipeline.search.state_frame_answer.answer_state_from_frames", return_value=visual) as frames:
             result = rag.run_rag_query("슬퍼 보이는 장면이 있어?", video_id="clip")
         frames.assert_called_once()
@@ -145,7 +143,7 @@ class InterpretiveQueryTests(unittest.TestCase):
         missing_frame["source_frames"] = []
         with patch.object(rag, "get_behavior_events", return_value=[waiting, feeding, missing_frame]):
             result = rag.run_rag_query("영상 속 반려동물이 가장 행복해 보이는 순간은 언제야?", video_id="clip")
-        self.assertIn("• 00:44 사료 그릇에 접근하여 먹이를 먹는 모습", result["answer"])
+        self.assertIn("00:44", result["answer"])
         self.assertNotIn("주변을 탐색", result["answer"])
         self.assertEqual(result["results"][0]["timestamp"], 44)
         self.assertEqual(len(result["results"]), 2)

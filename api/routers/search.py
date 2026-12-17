@@ -1,4 +1,5 @@
 import os
+import re
 import time
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
@@ -7,7 +8,9 @@ from api.schemas import QueryRequest
 from db.search_history import insert_search_log, upsert_user_frequent_query
 from pipeline.search.result_grouping import group_results_by_video
 from pipeline.search.scene_answer import build_scene_answer
-from pipeline.search.ambiguous_fallback import is_inferential_question
+from pipeline.search.ambiguous_fallback import (
+    build_contextual_answer, choose_context_events, is_inferential_question,
+)
 
 # 처음 검색은 화면이 10개를 요청하고, '장면 더 보기'에서만 더 큰 값을 보낸다.
 MAX_TOP_K = 50
@@ -61,7 +64,7 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
     # 순서 질문의 결과는 같은 영상 안의 단계 목록이다. 영상별 한 장으로 묶으면 단계가 사라진다.
     is_sequence = rag_result.get("query_type") == "sequence"
     # 집계 구간과 상태 설명의 근거도 같은 영상 안에 여러 개가 있을 수 있다.
-    separate = is_sequence or bool(rag_result.get("aggregate_result")) or rag_result.get("query_type") in {"state", "intervals", "recommendation", "incident"}
+    separate = is_sequence or bool(rag_result.get("aggregate_result")) or rag_result.get("query_type") in {"state", "comparison", "intervals", "recommendation", "incident"}
     raw_results = rag_result.get("results", [])
     grouped_results = raw_results if separate else group_results_by_video(raw_results, top_k)
     raw_evidence = rag_result.get("evidence_items", raw_results)
@@ -95,6 +98,27 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
             and all(row.get("match_level") in {"behavior_event", "related_event"} for row in grouped_results)):
         answer = build_scene_answer(grouped_results)
 
+    # A weak search or clarification still has useful observations in the
+    # selected video. Explain those before asking the user to narrow the query.
+    if re.search(r"찾지 못|확인하지 못|질문을 이해하지 못", answer):
+        events = rag_result.get("behavior_events") or []
+        if request.video_id and not events:
+            try:
+                from db.behavior_events import get_behavior_events
+                events = get_behavior_events(video_id=request.video_id, limit=300)
+            except Exception as exc:
+                print(f"검색 실패 답변의 행동 조회 실패: {type(exc).__name__}", flush=True)
+        if not events:
+            events = [{"action": row.get("summary"), "summary": row.get("summary"),
+                       "start_time": row.get("timestamp")}
+                      for row in grouped_results if row.get("summary")]
+        if events:
+            answer = build_contextual_answer(request.query, choose_context_events(request.query, events))
+        elif request.video_id:
+            answer = "선택한 영상의 행동을 바탕으로 살펴볼게요. 궁금한 시간대나 행동을 알려 주시면 더 자세히 설명해드릴게요."
+        else:
+            answer = "살펴볼 영상을 선택해 주세요. 영상 속 행동을 바탕으로 질문에 답해드릴게요."
+
     response = {
         "status": "ok",
         "query": request.query,
@@ -121,7 +145,9 @@ def query(request: QueryRequest, background_tasks: BackgroundTasks):
     if rag_result.get("aggregate_result") is not None:
         response["aggregate_result"] = rag_result["aggregate_result"]
     if rag_result.get("clarification") is not None:
-        response["clarification"] = rag_result["clarification"]
+        response["clarification"] = dict(rag_result["clarification"])
+        if re.search(r"찾지 못|확인하지 못|질문을 이해하지 못", str(response["clarification"].get("question") or "")):
+            response["clarification"]["question"] = answer
 
     response["followups"] = []
     if grouped_results and not response.get("clarification") and "video_candidates" not in response:

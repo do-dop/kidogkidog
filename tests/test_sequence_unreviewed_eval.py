@@ -378,7 +378,8 @@ class FirstLastConditionTests(unittest.TestCase):
                 result = self.ask(query)
                 self.assertEqual(result["results"], [])
                 self.assertEqual(result["behavior_events"], [])
-                self.assertIn("찾지 못했어요", result["answer"])
+                self.assertIn("소파 위에서 낮잠", result["answer"])
+                self.assertNotIn("찾지 못했어요", result["answer"])
 
     def test_object_must_match_and_predicate_is_matched_by_stem(self):
         events = base_events() + [ev(7, 6, 3, "반려동물이 거실을 뛰어다니는 모습이 보임.")]
