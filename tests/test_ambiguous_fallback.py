@@ -241,6 +241,7 @@ class AmbiguousFallbackTests(unittest.TestCase):
             answer = build_comparison_answer("앞뒤 기분이 달라 보여?", [early, late])
         self.assertIn("앞과 뒤의 분위기는 조금 달라 보여요", answer)
         self.assertNotIn("보여.", answer)
+        self.assertNotIn("모습 모습", answer)
 
     def test_one_observation_still_answers_comparison(self):
         resting = {**event("강아지가 소파에서 쉬는 모습"), "end_time": 15.0}

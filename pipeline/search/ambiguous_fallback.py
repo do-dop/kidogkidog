@@ -180,7 +180,7 @@ def build_comparison_answer(query: str, events: list[dict[str, Any]]) -> str:
         content += "\n앞과 뒤의 기분을 직접 비교하고 각 행동을 함께 설명해 다시 써 주세요."
     if first_text == last_text:
         return f"앞과 뒤의 기분이 비슷해 보여요. 처음과 끝에서 모두 {first_text} 모습이 관찰돼요."
-    return f"앞과 뒤의 분위기는 조금 달라 보여요. 앞에서는 {first_text} 모습이고, 뒤에서는 {last_text} 모습이에요."
+    return f"앞과 뒤의 분위기는 조금 달라 보여요. 앞에는 ‘{first_text}’, 뒤에는 ‘{last_text}’ 장면이 보여요."
 
 
 def _grounded_fallback_answer(query: str, events: list[dict[str, Any]]) -> str:
