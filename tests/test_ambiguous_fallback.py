@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from pipeline.search.ambiguous_fallback import (
+    build_comparison_answer,
     build_contextual_answer,
     choose_context_events,
     is_inferential_question,
@@ -231,6 +232,22 @@ class AmbiguousFallbackTests(unittest.TestCase):
         self.assertIn("누워 쉬는", result["answer"])
         self.assertIn("장난감을 물고 뛰는", result["answer"])
         self.assertEqual(len(result["results"]), 2)
+
+    def test_comparison_rejects_informal_model_answer(self):
+        early = event("강아지가 소파에서 쉬는 모습")
+        late = event("강아지가 장난감을 물고 뛰는 모습")
+        with patch("pipeline.search.ambiguous_fallback._ask_grounded_model",
+                   return_value="앞에는 쉬었고 뒤에는 뛰어놀았어. 기분이 달라 보여."):
+            answer = build_comparison_answer("앞뒤 기분이 달라 보여?", [early, late])
+        self.assertIn("앞과 뒤의 분위기는 조금 달라 보여요", answer)
+        self.assertNotIn("보여.", answer)
+
+    def test_one_observation_still_answers_comparison(self):
+        resting = {**event("강아지가 소파에서 쉬는 모습"), "end_time": 15.0}
+        with patch("pipeline.search.rag_chain.get_behavior_events", return_value=[resting]):
+            result = run_rag_query("앞부분과 뒷부분의 기분이 달라 보여?", video_id="video")
+        self.assertIn("앞부분과 뒷부분의 기분 차이", result["answer"])
+        self.assertIn("소파에서 쉬는", result["answer"])
 
     def test_unhelpful_sequence_answer_recovers_video_action(self):
         from fastapi import BackgroundTasks
